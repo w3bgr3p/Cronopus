@@ -1,49 +1,22 @@
-import { buildMessages } from './telegram-release.mjs';
-
-const messageId = 373;
-const chatId = '-1002225536706';
-const topicId = 332;
-const tag = 'v1.3.0.0';
 const token = process.env.TELEGRAM_BOT_TOKEN;
-if (!token || !process.env.GH_TOKEN) throw new Error('Required credentials are unavailable');
-
-const source = await fetch(`https://api.github.com/repos/w3bgr3p/Cronopus/releases/tags/${tag}`, {
-  headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' },
-  signal: AbortSignal.timeout(15000),
-});
-if (!source.ok) throw new Error(`Release lookup returned HTTP ${source.status}`);
-const release = await source.json();
-const notes = release.body.trim().split(/\r?\n/);
-if (release.tag_name !== tag || notes.length !== 9 || notes.some(line => !line.startsWith('- '))) {
-  throw new Error('The release does not contain the verified flat list of changes');
-}
-const messages = buildMessages(release);
-if (messages.length !== 1) throw new Error('The corrected notes must fit the original message');
+if (!token) throw new Error('Telegram credentials are unavailable');
 
 let result;
 try {
-  const response = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+  const response = await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, message_id: messageId, ...messages[0] }),
+    body: JSON.stringify({ chat_id: '-1002225536706', message_id: 373 }),
     signal: AbortSignal.timeout(30000),
   });
   result = await response.json();
 } catch {
-  throw new Error('Telegram did not confirm the edit');
+  throw new Error('Telegram did not confirm the deletion');
 }
-if (!result.ok) {
-  const reason = String(result.description || 'invalid API response').replaceAll(token, '[redacted]');
-  throw new Error(`Telegram edit failed: ${reason}`);
+if (result.ok && result.result === true) {
+  console.log('Telegram deleted the original message 373.');
+} else if (result.error_code === 400 && /message to delete not found/i.test(result.description || '')) {
+  console.log('Telegram reports that original message 373 is already absent.');
+} else {
+  throw new Error(String(result.description || 'Unexpected response').replaceAll(token, '[redacted]'));
 }
-const message = result.result;
-if (message.message_id !== messageId || String(message.chat?.id) !== chatId ||
-    message.message_thread_id !== topicId || !message.edit_date) {
-  throw new Error('Telegram did not return the expected edited message');
-}
-const content = JSON.stringify(message.rich_message);
-if (!content?.includes('Show servers in task tree') || content.includes('Since 1.2.0.0') ||
-    content.includes('since the previous stable release')) {
-  throw new Error('Telegram returned unexpected message content');
-}
-console.log(`Confirmed edited Telegram message ${messageId} in topic ${topicId}.`);
