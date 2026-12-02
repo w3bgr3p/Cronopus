@@ -1,7 +1,11 @@
+#ifndef PublishDir
+  #define PublishDir "publish-new"
+#endif
+
 [Setup]
 AppName=Cronopus
-AppVersion=1.2.0.0
-AppVerName=Cronopus 1.2.0.0 Beta
+AppVersion=1.3.0.0
+AppVerName=Cronopus 1.3.0.0
 ; По умолчанию предлагаем локальную папку, но даем ВЫБОР
 DefaultDirName={localappdata}\Cronopus
 DefaultGroupName=Cronopus
@@ -28,10 +32,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 [Files]
 ; Publish is a folder now, not a single file: Roslyn needs assemblies on disk,
 ; otherwise Assembly.Location is empty and no csx or xml OwnCode compiles.
-; publish-new must be cleaned before publishing - stale files would ship as is.
-Source: "publish-new\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "appsettings.secrets.json,*.pdb"
-Source: "icon.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "zpServer.zp"; DestDir: "{app}"; Flags: ignoreversion
+; Release builds point PublishDir to a fresh folder to avoid shipping stale files.
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "appsettings.secrets.json,*.pdb"
 
 
 

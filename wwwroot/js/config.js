@@ -608,8 +608,8 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(patch)
-        }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); })
-          .catch(e => toast('Interface not saved: ' + e.message, 'err'));
+        }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return true; })
+          .catch(e => { toast('Interface not saved: ' + e.message, 'err'); return false; });
     }
 
     function saveDockPosition(pos) {
@@ -627,6 +627,15 @@
             return;
         }
         postUi({ taskerGroupDepth: depth });
+    }
+
+    let taskerServerTreeEdit = 0;
+    async function saveTaskerServerTree(input) {
+        taskerServerTreeEdit++;
+        const checked = input.checked;
+        input.disabled = true;
+        if (!(await postUi({ taskerShowServerTree: checked }))) input.checked = !checked;
+        input.disabled = false;
     }
 
     function navConfigReady(cb) {
@@ -648,6 +657,7 @@
             (window.getDockPosition?.() || localStorage.getItem('zp-dock-pos') || 'bottom');
         navConfigReady(renderDockPages);
         const groupingEdit = _taskerGroupingEdit;
+        const serverTreeEdit = taskerServerTreeEdit;
         fetch('/config/ui').then(r => {
             if (!r.ok) throw new Error('HTTP ' + r.status);
             return r.json();
@@ -656,6 +666,10 @@
             if (_taskerGroupingEdit === groupingEdit && document.activeElement !== input) {
                 const depth = state.taskerGroupDepth;
                 input.value = Number.isSafeInteger(depth) && depth >= 0 ? depth : 1;
+            }
+            if (taskerServerTreeEdit === serverTreeEdit) {
+                const tree = document.getElementById('uiTaskerServerTree');
+                if (!tree.disabled) tree.checked = state.taskerShowServerTree === true;
             }
         }).catch(e => toast('Interface settings unavailable: ' + e.message, 'err'));
     }

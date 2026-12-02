@@ -29,6 +29,15 @@ body {
 .group-count  { font-size: var(--fs-9); color: var(--text2); background: var(--bg2); padding: var(--sp-1) var(--sp-4); border-radius: var(--radius-sm); }
 .group-chevron { font-size: var(--fs-9); color: var(--text2); transition: transform 0.15s; display: inline-block; }
 .group-chevron.collapsed { transform: rotate(-90deg); }
+.tasker-server-tree .group-header { position: static; }
+.tasker-server { cursor: default; }
+.tasker-server.current .group-dot { background: var(--green); }
+.tasker-server button { background: transparent; border: 0; cursor: pointer; }
+.tasker-server button:focus-visible { outline: 1px solid var(--accent); }
+.tasker-server-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: var(--sp-2) 0; font-family: inherit; }
+.tasker-server-expand { padding: var(--sp-2) var(--sp-4); }
+.tasker-server-expand:disabled { cursor: default; }
+.tasker-server-status { color: var(--text2); font-size: var(--fs-10); }
 
 .schedule-row { padding: var(--sp-6) var(--sp-10) var(--sp-6) var(--sp-18); border-bottom: 1px solid var(--border); cursor: pointer; display: flex; align-items: center; gap: var(--sp-8); transition: background 0.08s; }
 .schedule-row.group-child { padding-left: calc(var(--sp-10) + var(--group-depth, 1) * var(--sp-14)); border-left: 2px solid var(--border); }
@@ -117,13 +126,13 @@ select.form-input { cursor: pointer; }
 .schedule-mode-switch button:focus-visible { outline: 2px solid var(--text-hi); outline-offset: -3px; }
 .toggle2 { display: inline-flex; align-items: center; gap: var(--sp-6); }
 .toggle2 .t2-label { font-size: var(--fs-11); color: var(--text2); cursor: pointer; user-select: none; }
-.switch { position: relative; display: inline-block; width: 40px; height: 22px; flex: none; vertical-align: middle; }
-.switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.switch .slider { position: absolute; inset: 0; background: var(--red-bg); border: 1px solid var(--red-bg); border-radius: 999px; cursor: pointer; transition: background 0.15s, border-color 0.15s; }
-.switch .slider::before { content: ''; position: absolute; left: 3px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--on-solid); transition: transform 0.15s; }
-.switch input:checked + .slider { background: var(--green-bg); border-color: var(--green-bg); }
-.switch input:checked + .slider::before { transform: translateX(17px); }
-.switch input:focus-visible + .slider { outline: 1px solid var(--accent); outline-offset: 1px; }
+.schedule-status-toggle { position: relative; justify-self: start; }
+.schedule-status-toggle input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.schedule-status-toggle .slider { position: relative; box-sizing: border-box; width: 40px; height: 22px; background: var(--red-bg); border: 1px solid var(--red-bg); border-radius: 999px; transition: background 0.15s, border-color 0.15s; }
+.schedule-status-toggle .slider::before { content: ''; position: absolute; left: 3px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--on-solid); transition: transform 0.15s; }
+.schedule-status-toggle input:checked + .slider { background: var(--green-bg); border-color: var(--green-bg); }
+.schedule-status-toggle input:checked + .slider::before { transform: translateX(17px); }
+.schedule-status-toggle input:focus-visible + .slider { outline: 1px solid var(--accent); outline-offset: 1px; }
 .schedule-status-toggle .t2-label { display: none; }
 .schedule-status-toggle:has(input:not(:checked)) .t2-label.inactive { display: inline; color: var(--red); font-weight: var(--fw-semi); }
 .schedule-status-toggle:has(input:checked) .t2-label.active { display: inline; color: var(--green); font-weight: var(--fw-semi); }
@@ -323,6 +332,7 @@ select.form-input { cursor: pointer; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: var(--radius-sm); }
 #bridgeNode { background:var(--bg2);color:var(--text);border:1px solid var(--border);font:inherit;padding:var(--sp-1) var(--sp-2);max-width:220px; }
+body.tasker-server-tree #bridgeNode, body:not(.tasker-server-tree) .tasker-tree-connect { display: none; }
 #bridgeStatus { color:var(--text3);font-size:var(--fs-11);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 body[data-remote="true"] [onclick*="openInTerminal"],body[data-remote="true"] [onclick*="openFile"],body[data-remote="true"] [onclick*="openFolder"] { display:none; }
 body[data-remote="true"] [onclick*="openScriptFile"],body[data-remote="true"] [onclick*="openScriptFolder"],body[data-remote="true"] [onclick*="openAiForTask"],body[data-remote="true"] .dtab[data-tab="traffic"],body[data-remote="true"] #logPanelHttp { display:none; }

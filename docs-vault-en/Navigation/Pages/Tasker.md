@@ -23,6 +23,11 @@ appears under `Project → Accounts`. Groups require at least two tasks. Each le
 collapses independently; parent counts include nested tasks. This interface setting
 applies to both Local and remote nodes when opening Tasker.
 
+Enable **Config → Interface → Show servers in task tree** to show Local and saved
+servers in the same task panel. Click a server name to select it, or its arrow to
+collapse or expand its branch. Searching includes all servers. Selecting a task
+switches to its server, where its settings and commands apply.
+
 ## Editing
 
 A task is defined by:

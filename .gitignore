@@ -9,6 +9,8 @@ tests/*
 !tests/bas_navigation_browser.py
 !tests/bas_inputs_browser.py
 !tests/bas_logs_browser.py
+!tests/tasker_schedule_browser.py
+!tests/tasker_server_tree_browser.py
 *.test.js
 *.spec.js
 /z3nStub/z3nStub/StubSmokeTest.cs

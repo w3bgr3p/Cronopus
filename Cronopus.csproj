@@ -31,6 +31,9 @@
         <EmbeddedResource Include="App/Updates/apply-update.ps1" LogicalName="Cronopus.apply-update.ps1" />
         <None Update="tools/cleanup-orphan-tasks.bat" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <None Update="tools/cleanup-orphan-tasks.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Update="tools/collect-crash-diagnostics.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Update="tools/collect-crash-diagnostics.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Update="zpServer.zp" CopyToPublishDirectory="PreserveNewest" />
         <None Update="sdk\python\*.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     </ItemGroup>
 

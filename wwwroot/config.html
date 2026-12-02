@@ -420,6 +420,10 @@
                            onchange="saveTaskerGroupDepth(this)">
                     <p>Levels from dots in task names. 0: flat list; 1: Project; 2: Project → Accounts. Saved automatically.</p>
                 </div>
+                <div class="field">
+                    <label class="about-auto"><input id="uiTaskerServerTree" type="checkbox"
+                           onchange="saveTaskerServerTree(this)"> Show servers in task tree</label>
+                </div>
             </div>
             <div class="card-hdr" style="margin-top:16px"><h2>Dock pages</h2></div>
             <p style="font-size:10px; color:var(--text-dim); margin:0 0 10px;">
@@ -515,6 +519,6 @@
 <script src="/js/bridge-connection-code.js?v=1"></script>
 <script src="/js/bridge-config.js?v=20261015-key-cleanup"></script>
 <script src="/js/about-updates.js"></script>
-<script src="/js/config.js"></script>
+<script src="/js/config.js?v=20261201-server-tree"></script>
 </body>
 </html>

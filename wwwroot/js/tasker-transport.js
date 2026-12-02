@@ -6,7 +6,7 @@
     }
     if(typeof module!=='undefined')module.exports={createTaskerTransport:createTaskerTransport};
     if(typeof document==='undefined')return;
-    var nativeFetch=root.fetch.bind(root),transport=createTaskerTransport({send:nativeFetch}),details=new Map(),connections=[],listCache=null,changeCursor=null,listPromise=null,runtimeCursors=new Map();
+    var nativeFetch=root.fetch.bind(root),transport=createTaskerTransport({send:nativeFetch}),details=new Map(),connections=[],taskLists=new Map(),runtimeCursors=new Map();
     function current(){return transport.context().nodeId;}
     function status(text){var el=document.getElementById('bridgeStatus');if(el)el.textContent=text;}
     function reply(data){return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});}
@@ -59,23 +59,42 @@
         var data=await response.json();if(!response.ok)throw new Error(data.error||'Cannot read task');
         details.set(id,data);return data;
     }
-    async function readList(){
-        if(listCache&&changeCursor){
+    async function readList(nodeId, state){
+        async function getPage(path){
+            var response=await nativeFetch('/bridge-local/'+encodeURIComponent(nodeId)+'/api/'+path,{headers:{'X-Bridge-Local':'1'}});
+            var page=await response.json();
+            if(!response.ok)throw new Error(page.error||'HTTP '+response.status);
+            return page;
+        }
+        if(state.items&&state.cursor){
             var more=false;
-            do{var response=await api('changes?cursor='+encodeURIComponent(changeCursor));var page=await response.json();if(!response.ok)throw new Error(page.error||'Cannot update tasks');
-                if(page.reset_required){listCache=null;changeCursor=null;details.clear();break;}
-                page.items.forEach(function(change){if(change.kind==='delete')listCache.delete(change.id);else listCache.set(change.task.id,change.task);});
-                changeCursor=page.next_cursor;more=page.has_more;
+            do{var page=await getPage('changes?cursor='+encodeURIComponent(state.cursor));
+                if(page.reset_required){state.items=null;state.cursor=null;break;}
+                page.items.forEach(function(change){if(change.kind==='delete')state.items.delete(change.id);else state.items.set(change.task.id,change.task);});
+                state.cursor=page.next_cursor;more=page.has_more;
             }while(more);
         }
-        if(!listCache){
+        if(!state.items){
             var collected=new Map(),cursor=null,baseline=null;
-            do{var response=await api('tasks?limit=500'+(cursor?'&cursor='+encodeURIComponent(cursor):''));var page=await response.json();if(!response.ok)throw new Error(page.error||'Cannot load tasks');
+            do{var page=await getPage('tasks?limit=500'+(cursor?'&cursor='+encodeURIComponent(cursor):''));
                 page.items.forEach(function(row){collected.set(row.id,row);});cursor=page.next_cursor;if(!baseline)baseline=page.change_cursor;
             }while(cursor);
-            listCache=collected;changeCursor=baseline;
+            state.items=collected;state.cursor=baseline;
         }
-        return Array.from(listCache.values()).map(function(row){return Object.assign({},row);});
+        return Array.from(state.items.values());
+    }
+    async function listTasks(nodeId){
+        if(!nodeId){
+            var response=await nativeFetch('/tasker/list');
+            if(!response.ok)throw new Error('HTTP '+response.status);
+            return response.json();
+        }
+        var state=taskLists.get(nodeId);
+        if(!state){state={items:null,cursor:null,pending:null};taskLists.set(nodeId,state);}
+        if(!state.pending)state.pending=readList(nodeId,state).finally(function(){state.pending=null;});
+        var rows=await state.pending;
+        if(taskLists.get(nodeId)!==state)return listTasks(nodeId);
+        return rows.map(function(row){return Object.assign({},row);});
     }
     async function remoteFetch(url,options){
         var context=transport.context();
@@ -104,11 +123,13 @@
         }
         if(name==='pick'){var params=new URLSearchParams(path.split('?')[1]);var chosen=await root.TaskerFiles.open({mode:params.get('mode'),start:params.get('start')});if(!transport.isCurrent(context))throw new DOMException('Node changed','AbortError');return reply({ok:true,path:chosen||''});}
         if(name==='list'){
-            if(!listPromise){var listContext=transport.context();listPromise=readList().finally(function(){if(transport.isCurrent(listContext))listPromise=null;});}
-            var items=await listPromise;
+            var items=await listTasks(context.nodeId);
+            if(!transport.isCurrent(context))throw new DOMException('Node changed','AbortError');
             var selected=items.find(function(row){return row.id===root.selectedId;});
             if(selected&&!root.formDirty){var cachedSelected=details.get(selected.id);if(!cachedSelected||cachedSelected._revision!==selected._revision)await detail(selected.id);}
+            if(!transport.isCurrent(context))throw new DOMException('Node changed','AbortError');
             items.forEach(function(row){var cached=details.get(row.id);if(cached&&cached._revision===row._revision)Object.assign(row,cached,{status:row.status,runs_total:row.runs_total,runs_success:row.runs_success});});
+            status('Connected · '+new Date().toLocaleTimeString());
             return reply(items);
         }
         var opts=Object.assign({},options);
@@ -117,23 +138,32 @@
             if(!body._revision&&saved)body._revision=saved._revision;
         }opts.body=JSON.stringify(body);}
         var result=await api('tasker/'+path,opts);
-        if(opts.method&&opts.method!=='GET'&&result.ok&&opts.body){var changed=JSON.parse(opts.body);if(changed.id)details.delete(changed.id);listCache=null;changeCursor=null;}
+        if(opts.method&&opts.method!=='GET'&&result.ok&&opts.body){var changed=JSON.parse(opts.body);if(transport.isCurrent(context)&&changed.id)details.delete(changed.id);taskLists.delete(context.nodeId);}
         return result;
     }
-    async function switchNode(id){
+    var confirmingSwitch=false;
+    async function switchNode(id, taskId){
         var selector=document.getElementById('bridgeNode');
+        id=id||null;
+        if(id===current())return true;
+        if(confirmingSwitch)return false;
         if(root.formDirty){
-            root.Dialog._buttons([{label:'Save',cls:'primary',val:'save'},{label:'Discard',val:'discard'},{label:'Stay',val:'stay'}]);
-            var choice=await root.Dialog._open('⇄','Unsaved changes','Save the task before switching nodes?','alert');
-            if(choice==='save'){await root.saveSchedule(root.selectedId);if(root.formDirty){selector.value=current()||'';return;}}
-            else if(choice!=='discard'){selector.value=current()||'';return;}
+            confirmingSwitch=true;
+            try{
+                selector.value=current()||'';
+                root.Dialog._buttons([{label:'Save',cls:'primary',val:'save'},{label:'Discard',val:'discard'},{label:'Stay',val:'stay'}]);
+                var choice=await root.Dialog._open('⇄','Unsaved changes','Save the task before switching nodes?','alert');
+                if(choice==='save'){await root.saveSchedule(root.selectedId);if(root.formDirty)return false;}
+                else if(choice!=='discard')return false;
+            }finally{confirmingSwitch=false;}
         }
         if(typeof root.closeSseOutput==='function')root.closeSseOutput();
         if(root.RemoteOutput){root.RemoteOutput.stop();root.RemoteOutput.setTask(null);}
         if(typeof root.closeSse==='function')root.closeSse();
         if(typeof root.stopProcStatsPoll==='function')root.stopProcStatsPoll();
         if(typeof root.clearOutputPoll==='function')root.clearOutputPoll();
-        transport.selectNode(id);details.clear();listCache=null;changeCursor=null;listPromise=null;
+        transport.selectNode(id);details.clear();
+        selector.value=id||'';
         if(root.resetPayloadEditor)root.resetPayloadEditor();
         runtimeCursors.clear();
         root.dispatchEvent(new CustomEvent('bridge-node-changed'));
@@ -144,7 +174,11 @@
         var header=document.getElementById('detailHeader');if(header)header.style.display='none';
         document.getElementById('detailBody').textContent=id?'Connecting to '+(root.TaskerBridge.connection()||{}).name+'…':'';status(id?'Connecting…':'Local');
         var context=transport.context();
-        try{await root.loadList();}catch(e){if(transport.isCurrent(context)){status('Offline · '+e.message);var body=document.getElementById('detailBody');body.textContent='Cannot load tasks from the selected server. '+e.message;}}
+        try{
+            await root.loadList(!taskId);
+            return transport.isCurrent(context);
+        }catch(e){if(transport.isCurrent(context)){status('Offline · '+e.message);var body=document.getElementById('detailBody');body.textContent='Cannot load tasks from the selected server. '+e.message;}}
+        return false;
     }
     function addConnectionOption(selector,connection){
         var option=document.createElement('option');option.value=connection.id;option.textContent=connection.name;
@@ -157,10 +191,15 @@
     async function selectNode(){
         var selector=document.getElementById('bridgeNode'),id=selector.value;
         if(id!=='__new__'){await switchNode(id);return;}
+        await connectNode();
+    }
+    async function connectNode(){
+        var selector=document.getElementById('bridgeNode');
         selector.value=current()||'';
         var connection=await root.TaskerConnection.open();if(!connection)return;
         connections.push(connection);addConnectionOption(selector,connection);
-        selector.value=connection.id;await switchNode(connection.id);
+        root.dispatchEvent(new CustomEvent('bridge-connections-changed'));
+        await switchNode(connection.id);
     }
     async function recoverPending(){
         var commands=pending().filter(function(c){return c.nodeId===current();});
@@ -175,8 +214,10 @@
         try{connections=await (await nativeFetch('/bridge-local/connections',{headers:{'X-Bridge-Local':'1'}})).json();
             connections.forEach(function(c){addConnectionOption(selector,c);});
         }catch(e){status('Connections unavailable');}
+        root.dispatchEvent(new CustomEvent('bridge-connections-changed'));
     });
     root.TaskerBridge={fetch:remoteFetch,remote:function(){return !!current();},context:transport.context,isCurrent:transport.isCurrent,
         detail:detail,api:api,connection:function(){return connections.find(function(c){return c.id===current();});},status:status,recoverPending:recoverPending,
+        connections:function(){return connections.slice();},listTasks:listTasks,switchNode:switchNode,connectNode:connectNode,
         lastSelected:function(id){var key='bridge-selected:'+current();if(id!==undefined)localStorage.setItem(key,id);return localStorage.getItem(key);}};
 })(typeof window!=='undefined'?window:globalThis);

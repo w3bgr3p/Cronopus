@@ -98,7 +98,7 @@ function startSse() {
 
 document.addEventListener('DOMContentLoaded', function() {
     loadTaskerGrouping();
-    loadList().catch(function(e) {
+    loadList(true).catch(function(e) {
         document.getElementById('listScroll').innerHTML =
             '<div style="padding:12px;color:red">Error: ' + e.message + '</div>';
     });
@@ -137,23 +137,29 @@ function resetTaskerNode() {
     _scheduleAction = null;
     _renderScheduleAction();
     _resources=null;_instCache={};_commandCache=Object.create(null);_selAnchor=null;curProject='';curTaskId='';curRunId='';_outputTaskId=null;
-    collapsedGroups=new Set();_groupsInitialized=false;_dropOutputQueue();_resetRuns();_setLive(false);
+    loadedTaskServer = undefined;
+    if (!showServerTree) { collapsedGroups.clear(); _groupsInitialized=false; }
+    _dropOutputQueue();_resetRuns();_setLive(false);
     if(_liveSoon){clearTimeout(_liveSoon);_liveSoon=null;}
     _cmFilePath='';_cmScheduleId='';
     ['bottomPanels','hResizer'].forEach(function(id){var el=document.getElementById(id);if(el)el.style.display='none';});
     ['cmOverlay','killPickOverlay'].forEach(function(id){var el=document.getElementById(id);if(el)el.classList.remove('open');});
     var output=_getOutputBox();if(output)output.textContent='';
-    var search=document.getElementById('searchInput');if(search)search.value='';
+    var search=document.getElementById('searchInput');if(search&&!showServerTree)search.value='';
     renderList();updateHeaderStats();
     if (!selectedId && document.getElementById('taskOverview')) renderGlobalStats();
 }
-async function loadList() {
+async function loadList(restoreSelection) {
+    var context = _taskerContext();
     var res = await taskerFetch('/tasker/list');
     if (!res.ok) throw new Error('/tasker/list HTTP ' + res.status);
-    var before = selectedId ? JSON.stringify(schedules.find(function(s) { return s.id === selectedId; }) || null) : '';
+    var nextSchedules = await res.json();
+    if (!_taskerCurrent(context)) return;
+    var before = schedules.find(function(s) { return s.id === selectedId; });
     // Кнопки шапки зависят от всех выделенных, а не только от основной задачи.
     var beforeSel = selectedId ? JSON.stringify(_selectedList()) : '';
-    schedules = await res.json();
+    schedules = nextSchedules;
+    loadedTaskServer = context && context.nodeId || '';
     selectedIds.forEach(function(id) {
         if (!schedules.some(function(s) { return s.id === id; })) selectedIds.delete(id);
     });
@@ -161,17 +167,20 @@ async function loadList() {
     renderList();
     if (selectedId && !formDirty) {
         var still = schedules.find(function(s) { return s.id === selectedId; });
-        // Опрос раз в 10 секунд. Если строка задачи не изменилась, форму не
-        // перерисовываем: иначе каждый тик пересобирал её и слал scan-folder.
-        if (still && JSON.stringify(still) !== before) {
+        if (still && JSON.stringify(still) !== JSON.stringify(before)) {
             renderDetailActions(still);
-            if (activeTab !== 'output') renderDetail(still);
+            // Runtime updates must leave Schedule controls in place during a click.
+            var redrawDetail = activeTab !== 'schedule' || !before
+                || ['schedule_mode', 'schedule_json', 'cron', 'enabled'].some(function(key) {
+                    return still[key] !== before[key];
+                });
+            if (activeTab !== 'output' && redrawDetail) renderDetail(still);
         } else if (still && JSON.stringify(_selectedList()) !== beforeSel) {
             renderDetailActions(still);
         }
     } else if (!selectedId) {
         var saved = window.TaskerBridge && window.TaskerBridge.remote() ? window.TaskerBridge.lastSelected() : _PS.load().selectedId;
-        if (saved) {
+        if (saved && (restoreSelection === true || (!showServerTree && restoreSelection !== false))) {
             var s = schedules.find(function(x) { return x.id === saved; });
             if (s) { selectRow(s.id); return; }
         }
@@ -286,6 +295,50 @@ function updateInstanceResources(id, fallback) {
 var collapsedGroups    = new Set();
 var _groupsInitialized = false;
 var taskGroupDepth = 1;
+var showServerTree = false;
+var loadedTaskServer;
+var serverSnapshots = new Map();
+var collapsedServers = new Set();
+var initializedServerGroups = new Set();
+
+function taskerServers() {
+    return [{ id: '', name: 'Local' }].concat(window.TaskerBridge.connections().sort(function(a, b) {
+        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    }));
+}
+
+function refreshServerTree() {
+    if (!showServerTree) return;
+    taskerServers().forEach(async function(server) {
+        var state = serverSnapshots.get(server.id);
+        if (!state) {
+            state = { items: null, error: '', pending: false };
+            serverSnapshots.set(server.id, state);
+        }
+        if (state.pending) return;
+        state.pending = true;
+        var changed = false;
+        try {
+            var items = await window.TaskerBridge.listTasks(server.id);
+            changed = !!state.error || JSON.stringify(items) !== JSON.stringify(state.items);
+            state.items = items;
+            state.error = '';
+        } catch (e) {
+            var error = e.message || 'Connection failed';
+            changed = error !== state.error;
+            state.error = error;
+        } finally {
+            state.pending = false;
+            if (changed && showServerTree && serverSnapshots.get(server.id) === state) renderList();
+        }
+    });
+}
+
+window.addEventListener('bridge-connections-changed', function() {
+    if (!showServerTree) return;
+    refreshServerTree();
+    renderList();
+});
 
 async function loadTaskerGrouping() {
     try {
@@ -294,12 +347,43 @@ async function loadTaskerGrouping() {
         var state = await res.json();
         var depth = state.taskerGroupDepth;
         if (!Number.isSafeInteger(depth) || depth < 0) depth = 1;
-        if (depth === taskGroupDepth) return;
+        var nextTree = state.taskerShowServerTree === true && !!window.TaskerBridge;
+        if (depth === taskGroupDepth && nextTree === showServerTree) return;
         taskGroupDepth = depth;
         collapsedGroups.clear();
+        initializedServerGroups.clear();
         _groupsInitialized = false;
+        if (nextTree !== showServerTree) {
+            showServerTree = nextTree;
+            document.body.classList.toggle('tasker-server-tree', showServerTree);
+        }
+        if (showServerTree) refreshServerTree();
+        else serverSnapshots.clear();
         renderList();
-    } catch (e) { console.warn('Tasker grouping settings:', e); }
+    } catch (e) { console.warn('Tasker interface settings:', e); }
+}
+
+function toggleTaskerServer(button) {
+    var id = button.dataset.server;
+    if (collapsedServers.has(id)) collapsedServers.delete(id);
+    else collapsedServers.add(id);
+    renderList();
+    var replacement = Array.from(document.querySelectorAll('#listScroll .tasker-server-expand')).find(function(item) {
+        return item.dataset.server === id;
+    });
+    if (replacement) replacement.focus();
+}
+
+async function onServerTaskClick(e, row, toggleStatus) {
+    var id = row.dataset.id;
+    var bridge = window.TaskerBridge;
+    var switched = row.dataset.server !== (bridge.context().nodeId || '');
+    if (switched && !(await bridge.switchNode(row.dataset.server, id))) return;
+    var task = schedules.find(function(item) { return item.id === id; });
+    if (!task) return;
+    if (toggleStatus) await toggleEnabled(id, task.enabled);
+    else if (switched) await selectRow(id);
+    else onRowClick(e, id);
 }
 
 function toggleGroup(grp) {
@@ -338,7 +422,7 @@ function getGroupName(name, level) {
     return name.substring(0, dot);
 }
 
-function buildTaskTree(items, level) {
+function buildTaskTree(items, level, serverId) {
     var groups = new Map(), rows = [];
     items.forEach(function(s) {
         var path = level < taskGroupDepth ? getGroupName(s.name, level) : '';
@@ -350,10 +434,12 @@ function buildTaskTree(items, level) {
     Array.from(groups.keys()).sort().forEach(function(path) {
         var tasks = groups.get(path);
         if (tasks.length < 2) { rows.push(tasks[0]); return; }
-        if (!_groupsInitialized) collapsedGroups.add(path);
-        nodes.push({ path: path, depth: level, count: tasks.length,
+        var key = serverId === undefined ? path : JSON.stringify([serverId, path]);
+        if (serverId === undefined ? !_groupsInitialized : !initializedServerGroups.has(serverId))
+            collapsedGroups.add(key);
+        nodes.push({ path: path, key: key, depth: level, count: tasks.length,
             running: tasks.filter(function(s) { return s.status === 'running'; }).length,
-            children: buildTaskTree(tasks, level + 1) });
+            children: buildTaskTree(tasks, level + 1, serverId) });
     });
     rows.sort(function(a, b) {
         var activeA = a.status === 'running' || ((a.schedule_mode || 'off') !== 'off' && a.enabled !== 'false' && !scheduleHeld(a));
@@ -368,20 +454,67 @@ function buildTaskTree(items, level) {
 function renderList() {
     var q  = document.getElementById('searchInput').value.toLowerCase();
     var el = document.getElementById('listScroll');
-    var filtered = schedules.filter(function(s) {
+    function matches(s) {
         return !q || (s.name && s.name.toLowerCase().indexOf(q) >= 0) ||
                (s.script_path && s.script_path.toLowerCase().indexOf(q) >= 0);
-    });
+    }
+    var count = 0;
+    var html;
+    if (showServerTree) {
+        var activeServer = window.TaskerBridge.context().nodeId || '';
+        html = taskerServers().map(function(server) {
+            var state = serverSnapshots.get(server.id);
+            var active = server.id === activeServer;
+            var items = active && loadedTaskServer === server.id ? schedules : (state && state.items) || [];
+            var filtered = items.filter(matches);
+            count += filtered.length;
+            if (q && items.length && !filtered.length) return '';
+            return renderServerBranch(server, state, filtered, active, !!q);
+        }).join('');
+    } else {
+        var filtered = schedules.filter(matches);
+        count = filtered.length;
+        html = renderTaskRows(filtered);
+    }
     var countEl = document.getElementById('listCount');
-    if (countEl) countEl.textContent = filtered.length;
+    if (countEl) countEl.textContent = count;
+    html = html || '<div class="empty-state">No results</div>';
+    if (el._renderedTasks !== html) {
+        el.innerHTML = html;
+        el._renderedTasks = html;
+    }
+}
 
-    var tree = buildTaskTree(filtered, 0), entries = [];
-    if (filtered.length) _groupsInitialized = true;
+function renderServerBranch(server, state, tasks, active, search) {
+    var collapsed = !search && collapsedServers.has(server.id);
+    var error = state && state.error;
+    var label = error ? 'Offline' : !state || !state.items ? 'Loading…' : '';
+    var id = escHtml(server.id), name = escHtml(server.name);
+    return '<div class="group-header tasker-server' + (active ? ' current' : '') + '" onclick="event.stopPropagation()">'
+        + '<span class="group-dot"></span>'
+        + '<button type="button" class="group-name tasker-server-name" data-server="' + id + '" aria-pressed="' + active + '"'
+        + ' onclick="TaskerBridge.switchNode(this.dataset.server)">' + name + '</button>'
+        + (label ? '<span class="tasker-server-status" title="' + escHtml(error || '') + '">' + label + '</span>' : '')
+        + '<span class="group-count">' + tasks.length + '</span>'
+        + '<button type="button" class="tasker-server-expand" data-server="' + id + '"'
+        + ' aria-label="' + (collapsed ? 'Expand ' : 'Collapse ') + name + '" aria-expanded="' + !collapsed + '"'
+        + (search ? ' disabled' : '') + ' onclick="toggleTaskerServer(this)">'
+        + '<span class="group-chevron' + (collapsed ? ' collapsed' : '') + '">&#9660;</span></button></div>'
+        + (collapsed ? '' : renderTaskRows(tasks, server.id, active, search));
+}
+
+function renderTaskRows(filtered, serverId, active, expandGroups) {
+    var inServerTree = serverId !== undefined;
+    var tree = buildTaskTree(filtered, 0, serverId), entries = [];
+    if (filtered.length) {
+        if (inServerTree) initializedServerGroups.add(serverId);
+        else _groupsInitialized = true;
+    }
     function visit(nodes, parent) {
         nodes.forEach(function(node) {
             node.parent = parent;
             entries.push(node);
-            if (node.children && !collapsedGroups.has(node.path)) visit(node.children, node.path);
+            if (node.children && (expandGroups || !collapsedGroups.has(node.key))) visit(node.children, node.path);
         });
     }
     visit(tree, '');
@@ -389,6 +522,7 @@ function renderList() {
     entries.forEach(function(node) {
         var s = node.task;
         var showGrp = !!node.parent;
+        var depth = node.depth + (inServerTree ? 1 : 0);
         var shortName = s && showGrp && s.name.length > node.parent.length + 1
             ? s.name.substring(node.parent.length + 1) : s && s.name;
         if (node.children) {
@@ -397,9 +531,10 @@ function renderList() {
             var dots = grpRunning > 0
                 ? Array(grpRunning).fill('<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:2px"></span>').join('')
                 : '';
-            var isCollapsed = collapsedGroups.has(grp);
-            html += '<div class="group-header" style="--group-depth:' + node.depth + '"'
-                + ' data-group="' + escHtml(grp) + '" onclick="event.stopPropagation();toggleGroup(this.dataset.group)">'
+            var isCollapsed = !expandGroups && collapsedGroups.has(node.key);
+            html += '<div class="group-header" style="--group-depth:' + depth + '"'
+                + ' data-group="' + escHtml(node.key) + '" onclick="event.stopPropagation();'
+                + (expandGroups ? '' : 'toggleGroup(this.dataset.group)') + '">'
                 + '<span class="group-dot"></span>'
                 + '<span class="group-name">' + escHtml(showGrp ? grp.substring(node.parent.length + 1) : grp) + '</span>'
                 + (dots ? '<span>' + dots + '</span>' : '')
@@ -419,23 +554,26 @@ function renderList() {
         var trigger  = triggerLabel(s);
         var lastRun  = s.last_run ? s.last_run.slice(5, 16) : '';
 
+        var currentNode = !inServerTree || active;
         html += '<div class="schedule-row'
-            + (showGrp ? ' group-child' : '')
-            + (s.id === selectedId ? ' active' : (selectedIds.has(s.id) ? ' multi' : ''))
+            + (showGrp || inServerTree ? ' group-child' : '')
+            + (!currentNode ? '' : s.id === selectedId ? ' active' : (selectedIds.has(s.id) ? ' multi' : ''))
             + (disabled ? ' row-disabled' : '')
-            + '" style="--group-depth:' + node.depth + '" data-id="' + s.id + '"'
+            + '" style="--group-depth:' + depth + '" data-id="' + escHtml(s.id) + '"'
+            + (inServerTree ? ' data-server="' + escHtml(serverId) + '"' : '')
             + ' onmousedown="if(event.shiftKey||event.ctrlKey||event.metaKey)event.preventDefault()"'
-            + ' onclick="onRowClick(event,\'' + s.id + '\')">'
+            + (inServerTree ? ' onclick="onServerTaskClick(event,this,false)">' : ' onclick="onRowClick(event,this.dataset.id)">')
             + (scheduled
                 ? '<span class="row-dot ' + (disabled ? 'disabled' : 'enabled')
                   + '" title="' + (disabled ? 'Enable' : 'Disable')
-                  + '" onclick="event.stopPropagation();toggleEnabled(\'' + s.id + '\',\'' + s.enabled + '\')"></span>'
+                  + '" data-enabled="' + escHtml(s.enabled) + '" onclick="event.stopPropagation();'
+                  + (inServerTree ? 'onServerTaskClick(event,this.parentElement,true)' : 'toggleEnabled(this.parentElement.dataset.id,this.dataset.enabled)') + '"></span>'
                 : '<span class="row-dot ondemand" title="No schedule"></span>')
             + '<div class="row-info">'
             + '<div class="row-name">' + escHtml(showGrp ? shortName : (s.name || '(unnamed)')) + '</div>'
             + '<div class="row-sub">' + escHtml(trigger) + (lastRun ? ' · ' + lastRun : '')
-            + '<span class="row-mem" data-mem="' + s.id + '">'
-            + (function() { var t = _resources && _resources.Tasks && _resources.Tasks[s.id]; return t && t.Processes ? ' · ' + fmtMB(t.MemoryMB) + (t.CpuPct >= 0 ? ' · ' + t.CpuPct.toFixed(1) + '%' : '') : ''; })()
+            + '<span class="row-mem"' + (currentNode ? ' data-mem="' + escHtml(s.id) + '"' : '') + '>'
+            + (function() { var t = currentNode && _resources && _resources.Tasks && _resources.Tasks[s.id]; return t && t.Processes ? ' · ' + fmtMB(t.MemoryMB) + (t.CpuPct >= 0 ? ' · ' + t.CpuPct.toFixed(1) + '%' : '') : ''; })()
             + '</span></div>'
             + '</div>'
             + '<div class="row-right">'
@@ -445,7 +583,7 @@ function renderList() {
             + '</div>';
     });
 
-    el.innerHTML = html || '<div style="padding:12px;color:var(--text2);text-align:center">No results</div>';
+    return html;
 }
 
 function filterList() { renderList(); }
@@ -460,9 +598,10 @@ function onRowClick(e, id) {
         return;
     }
     if (e.shiftKey) {
-        var order = Array.prototype.map.call(
-            document.querySelectorAll('#listScroll .schedule-row[data-id]'),
-            function(el) { return el.dataset.id; });
+        var server = showServerTree ? window.TaskerBridge.context().nodeId || '' : undefined;
+        var order = Array.from(document.querySelectorAll('#listScroll .schedule-row[data-id]'))
+            .filter(function(el) { return el.dataset.server === server; })
+            .map(function(el) { return el.dataset.id; });
         var a = order.indexOf(_selAnchor || selectedId), b = order.indexOf(id);
         if (a < 0 || b < 0) { a = b = order.indexOf(id); }
         if (!multi) selectedIds = new Set([selectedId]);
@@ -1602,10 +1741,8 @@ function scheduleActionsHtml(s, withToggle) {
         + (withToggle
             ? '<div class="form-label">Is Active</div>'
               + '<div class="toggle2 schedule-status-toggle">'
-              + '<label class="switch" title="Inactive / Active">'
-              + '<input type="checkbox" id="f_enabled"' + (enabled ? ' checked' : '') + '>'
-              + '<span class="slider"></span>'
-              + '</label>'
+              + '<input type="checkbox" id="f_enabled" aria-label="Is Active"' + (enabled ? ' checked' : '') + '>'
+              + '<span class="slider" aria-hidden="true"></span>'
               + '<span class="t2-label inactive">Inactive</span>'
               + '<span class="t2-label active">Active</span>'
               + '</div>'
@@ -1827,6 +1964,8 @@ var _pausedOutput = [];
 function setOutputAutoScroll(on) {
     _outputAutoScroll = !!on;
     _PS.save({ outputAutoScroll: _outputAutoScroll });
+    if (_outputAutoScroll && window.TaskerBridge && window.TaskerBridge.remote() && window.RemoteOutput)
+        window.RemoteOutput.resume();
     var box = _getOutputBox();
     if (_outputAutoScroll && box) {
         var pending = _pausedOutput;
@@ -3259,7 +3398,14 @@ function pmValuesSet(key, val) { pmValues[key] = val; refreshPayloadPreview(); }
 
 // ── Polling ───────────────────────────────────────────────────────────────────
 
-setInterval(function() { if (!document.hidden) loadList().catch(function(e) { if (window.TaskerBridge && window.TaskerBridge.remote()) window.TaskerBridge.status('Offline · ' + e.message); }); }, 3000);
+setInterval(function() {
+    if (document.hidden) return;
+    refreshServerTree();
+    loadList().catch(function(e) {
+        if (e.name !== 'AbortError' && window.TaskerBridge && window.TaskerBridge.remote())
+            window.TaskerBridge.status('Offline · ' + e.message);
+    });
+}, 3000);
 loadResources();
 setInterval(loadResources, 5000);
 

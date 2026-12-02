@@ -2,14 +2,27 @@
  'use strict';function tailLines(lines){return lines.slice(-2000);}
  if(typeof module!=='undefined')module.exports={tailLines:tailLines};
  if(typeof document==='undefined')return;
- var task=null,cursor=null,previous=null,controller=null,lines=[];
- function setTask(id){if(task!==id){stop();task=id;cursor=null;previous=null;lines=[];}}
+ var task=null,cursor=null,previous=null,controller=null,lines=[],pending=false;
+ function setTask(id){if(task!==id){stop();task=id;cursor=null;previous=null;lines=[];pending=false;}}
+ function snapshot(){
+  var box=root._getOutputBox();if(!box)return;
+  box.innerHTML='';lines.forEach(function(line){root._appendLine(box,line);});pending=false;
+  if(root._outputAutoScroll!==false)box.scrollTop=box.scrollHeight;
+ }
+ function resume(){if(pending)snapshot();}
  function render(page,append){
-  if(page.gap)lines.push({line:'[output gap: older data was discarded]',level:'WARN'});
-  lines=tailLines(append?lines.concat(page.items):page.items);
-  var box=root._getOutputBox();if(!box)return;box.innerHTML='';
-  lines.forEach(function(line){root._appendLine(box,line);});
+  var items=page.items||[];
+  if(page.gap)items=[{line:'[output gap: older data was discarded]',level:'WARN'}].concat(items);
+  lines=tailLines(append?lines.concat(items):items);
   cursor=page.next_cursor;previous=page.previous_cursor||previous;
+  // Heartbeats must not touch the text nodes holding the native selection.
+  if(append&&!items.length)return;
+  if(append&&root._outputAutoScroll===false){pending=true;return;}
+  if(!append||pending){snapshot();return;}
+  var box=root._getOutputBox();if(!box)return;
+  var empty=box.querySelector('.out-line.empty');if(empty)empty.remove();
+  tailLines(items).forEach(function(line){root._appendLine(box,line);});
+  while(box.children.length>lines.length)box.removeChild(box.firstElementChild);
   if(root._outputAutoScroll!==false)box.scrollTop=box.scrollHeight;
  }
  async function load(id,older){
@@ -48,5 +61,5 @@
    if(!response.ok)throw new Error(text);progress({detail:{path:path,text:text}});
   }catch(e){root.TaskerBridge.status(e.message);}finally{root.removeEventListener('bridge-operation-progress',progress);button.disabled=false;root.ActionIcons.set(button,'install',label);}
  }
- root.RemoteOutput={load:load,toggle:toggle,stop:stop,setTask:setTask,install:install};
+ root.RemoteOutput={load:load,toggle:toggle,stop:stop,setTask:setTask,install:install,resume:resume};
 })(typeof window!=='undefined'?window:globalThis);

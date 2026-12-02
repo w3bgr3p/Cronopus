@@ -16,7 +16,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.17/mode/python/python.min.js"></script>
 
     <title>Cronopus | Tasker</title>
-    <link rel="stylesheet" href="/css/tasker.css?v=20261026-payload-tab">
+    <link rel="stylesheet" href="/css/tasker.css?v=20261201-server-tree">
     <link rel="stylesheet" href="/css/overview.css">
     <link rel="stylesheet" href="/css/tasker-overview.css?v=20261026">
     <link rel="stylesheet" href="/css/action-icons.css">
@@ -25,6 +25,7 @@
 <div id="app">
     <div class="main-header">
         <select id="bridgeNode" aria-label="Tasker node"><option value="">Local</option><option value="__new__">+ New connection…</option></select>
+        <button type="button" class="btn sm tasker-tree-connect" onclick="TaskerBridge.connectNode()">+ New connection…</button>
         <span id="bridgeStatus" role="status">Local</span>
         <button class="btn sm br-remote-only" onclick="TaskerUpload.begin('file')">Upload file</button>
         <button class="btn sm br-remote-only" onclick="TaskerUpload.begin('folder')">Upload folder</button>
@@ -159,12 +160,12 @@
 <script src="/js/logline.js?v=1"></script>
 <script src="/js/bridge-connection-code.js?v=1"></script>
 <script src="/js/tasker-connection.js?v=20261015-code"></script>
-<script src="/js/tasker-transport.js?v=20261026-payload-tab"></script>
+<script src="/js/tasker-transport.js?v=20261201-server-tree"></script>
 <script src="/js/tasker-file-editor.js"></script>
 <script src="/js/tasker-files.js?v=20261026-server-tools"></script>
 <script src="/js/tasker-upload.js"></script>
-<script src="/js/tasker-remote-output.js"></script>
+<script src="/js/tasker-remote-output.js?v=20261201-buffered-output"></script>
 <script src="/js/tasker-overview.js?v=20261026"></script>
-<script src="/js/tasker.js?v=20261026-overview"></script>
+<script src="/js/tasker.js?v=20261201-server-tree"></script>
 </body>
 </html>
