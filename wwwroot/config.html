@@ -9,7 +9,7 @@
     <script src="/js/theme.js"></script>
     <script src="/js/icons.js"></script>
     <script src="/js/nav.js"></script>
-    <link rel="stylesheet" href="/css/config.css?v=20261015-firewall-id">
+    <link rel="stylesheet" href="/css/config.css?v=20261201-tasker-settings">
     <link rel="stylesheet" href="/css/action-icons.css">
 </head>
 <body>
@@ -413,17 +413,20 @@
                     </select>
                 </div>
             </div>
-            <div class="field-row">
-                <div class="field">
-                    <label for="uiTaskerGroupDepth">Tasker grouping depth</label>
-                    <input id="uiTaskerGroupDepth" type="number" min="0" step="1" value="1"
-                           onchange="saveTaskerGroupDepth(this)">
-                    <p>Levels from dots in task names. 0: flat list; 1: Project; 2: Project → Accounts. Saved automatically.</p>
+            <div class="ui-tasker-settings">
+                <div class="ui-tasker-controls">
+                    <div class="field">
+                        <label for="uiTaskerGroupDepth">Tasker grouping depth</label>
+                        <input id="uiTaskerGroupDepth" type="number" min="0" step="1" value="1"
+                               onchange="saveTaskerGroupDepth(this)">
+                    </div>
+                    <label class="ui-setting-checkbox" for="uiTaskerServerTree"
+                           onclick="if (event.target !== this.control) { event.preventDefault(); this.control.click(); }">
+                        <input id="uiTaskerServerTree" type="checkbox" onchange="saveTaskerServerTree(this)">
+                        <span>Show servers in task tree</span>
+                    </label>
                 </div>
-                <div class="field">
-                    <label class="about-auto"><input id="uiTaskerServerTree" type="checkbox"
-                           onchange="saveTaskerServerTree(this)"> Show servers in task tree</label>
-                </div>
+                <p>Levels from dots in task names. 0: flat list; 1: Project; 2: Project → Accounts. Saved automatically.</p>
             </div>
             <div class="card-hdr" style="margin-top:16px"><h2>Dock pages</h2></div>
             <p style="font-size:10px; color:var(--text-dim); margin:0 0 10px;">

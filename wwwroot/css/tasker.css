@@ -30,14 +30,12 @@ body {
 .group-chevron { font-size: var(--fs-9); color: var(--text2); transition: transform 0.15s; display: inline-block; }
 .group-chevron.collapsed { transform: rotate(-90deg); }
 .tasker-server-tree .group-header { position: static; }
-.tasker-server { cursor: default; }
+.tasker-server { width: 100%; border-inline: 0; font-family: inherit; text-align: left; }
 .tasker-server.current .group-dot { background: var(--green); }
-.tasker-server button { background: transparent; border: 0; cursor: pointer; }
-.tasker-server button:focus-visible { outline: 1px solid var(--accent); }
-.tasker-server-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: var(--sp-2) 0; font-family: inherit; }
-.tasker-server-expand { padding: var(--sp-2) var(--sp-4); }
-.tasker-server-expand:disabled { cursor: default; }
+.tasker-server:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.tasker-server .group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tasker-server-status { color: var(--text2); font-size: var(--fs-10); }
+.tasker-server-empty { padding: var(--sp-4) calc(var(--sp-10) + var(--sp-14)); }
 
 .schedule-row { padding: var(--sp-6) var(--sp-10) var(--sp-6) var(--sp-18); border-bottom: 1px solid var(--border); cursor: pointer; display: flex; align-items: center; gap: var(--sp-8); transition: background 0.08s; }
 .schedule-row.group-child { padding-left: calc(var(--sp-10) + var(--group-depth, 1) * var(--sp-14)); border-left: 2px solid var(--border); }

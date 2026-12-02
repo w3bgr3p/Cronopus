@@ -16,6 +16,26 @@ actions = []
 updates = {}
 
 
+def check_setting_layout(page, setting):
+    for theme in ("hyper", "graphite", "graphite-light"):
+        page.evaluate("theme => { document.documentElement.dataset.theme = theme; }", theme)
+        for width in (1691, 520):
+            page.set_viewport_size({"width": width, "height": 640})
+            checkbox_width, gap, depth_gap, depth_offset = setting.evaluate("""input => {
+                const label = input.parentElement;
+                const textNode = label.querySelector('span');
+                const range = document.createRange();
+                range.selectNodeContents(textNode);
+                const box = input.getBoundingClientRect();
+                const depth = document.getElementById('uiTaskerGroupDepth').getBoundingClientRect();
+                return [box.width, range.getBoundingClientRect().left - box.right,
+                        box.left - depth.right, (box.top + box.bottom - depth.top - depth.bottom) / 2];
+            }""")
+            assert 10 <= checkbox_width <= 24 and 4 <= gap <= 16, (theme, width, checkbox_width, gap)
+            assert 8 <= depth_gap <= 28 and abs(depth_offset) <= 3, (theme, width, depth_gap, depth_offset)
+    page.set_viewport_size({"width": 1280, "height": 720})
+
+
 def respond(route):
     request = route.request
     path = urlsplit(request.url).path
@@ -58,8 +78,9 @@ with sync_playwright() as playwright:
     page.get_by_role("button", name="Interface", exact=True).click()
     setting = page.get_by_role("checkbox", name="Show servers in task tree")
     expect(setting).not_to_be_checked()
-    with page.expect_response(lambda response: response.url.endswith("/config/ui") and response.request.method == "POST"):
-        setting.check()
+    check_setting_layout(page, setting)
+    with page.expect_response(lambda response: response.url.endswith("/config/ui") and response.request.method == "POST", timeout=7000):
+        page.get_by_text("Show servers in task tree", exact=True).click()
     assert settings["taskerShowServerTree"] is True
 
     page.goto(base + "/tasker.html")
@@ -84,6 +105,15 @@ with sync_playwright() as playwright:
 
     page.locator('.dtab[data-tab="settings"]').click()
     page.locator("#f_name").fill("Draft on Beta")
+    alpha = tree.locator('.tasker-server[data-server="alpha"]')
+    tree.get_by_text("Alpha", exact=True).click()
+    expect(tree.get_by_text("Alpha job", exact=True)).to_have_count(0)
+    expect(alpha).to_have_attribute("aria-expanded", "false")
+    expect(page.locator("#f_name")).to_have_value("Draft on Beta")
+    expect(page.get_by_role("button", name="Discard", exact=True)).to_be_hidden()
+    alpha.focus()
+    page.keyboard.press("Space")
+    expect(tree.get_by_text("Alpha job", exact=True)).to_be_visible()
     tree.get_by_text("Local job", exact=True).click()
     page.get_by_role("button", name="Stay", exact=True).click()
     expect(page.locator("#f_name")).to_have_value("Draft on Beta")
@@ -95,19 +125,21 @@ with sync_playwright() as playwright:
     updates["beta"] = [{"kind": "upsert", "task": extra}]
     expect(tree.get_by_text(extra["name"], exact=True)).to_be_visible(timeout=10000)
 
-    tree.get_by_role("button", name="Empty host", exact=True).click()
-    expect(tree.get_by_role("button", name="Empty host", exact=True)).to_have_attribute("aria-pressed", "true")
+    tree.get_by_role("button", name="Select Empty host", exact=True).click()
+    expect(tree.locator('.tasker-server[data-server="empty"]')).to_have_attribute("aria-current", "true")
     page.get_by_role("button", name="+ New", exact=True).click()
     expect(page.locator("#detailTitle")).to_have_text("New task")
     assert page.evaluate("TaskerBridge.context().nodeId") == "empty"
 
-    tree.get_by_role("button", name="Collapse Alpha", exact=True).click()
+    alpha.locator(".group-chevron").click()
     expect(tree.get_by_text("Alpha job", exact=True)).to_have_count(0)
     page.locator("#searchInput").fill("Alpha job")
-    expect(tree.get_by_text("Alpha job", exact=True)).to_be_visible()
-    expect(tree.get_by_text("Beta job", exact=True)).to_have_count(0)
-    page.locator("#searchInput").clear()
     expect(tree.get_by_text("Alpha job", exact=True)).to_have_count(0)
+    expect(tree.get_by_text("Beta job", exact=True)).to_have_count(0)
+    alpha.locator(".group-count").click()
+    expect(tree.get_by_text("Alpha job", exact=True)).to_be_visible()
+    page.locator("#searchInput").clear()
+    expect(tree.get_by_text("Alpha job", exact=True)).to_be_visible()
     expect(tree.get_by_text("Local job", exact=True)).to_be_visible()
 
     page.goto(base + "/config.html")

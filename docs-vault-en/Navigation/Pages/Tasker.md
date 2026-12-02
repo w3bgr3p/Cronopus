@@ -24,9 +24,10 @@ collapses independently; parent counts include nested tasks. This interface sett
 applies to both Local and remote nodes when opening Tasker.
 
 Enable **Config → Interface → Show servers in task tree** to show Local and saved
-servers in the same task panel. Click a server name to select it, or its arrow to
-collapse or expand its branch. Searching includes all servers. Selecting a task
-switches to its server, where its settings and commands apply.
+servers in the same task panel. Click anywhere on a server heading to collapse
+or expand its branch. Searching includes all servers. Selecting a task switches
+to its server, where its settings and commands apply. Use **Select server**
+inside an empty branch before adding its first task.
 
 ## Editing
 

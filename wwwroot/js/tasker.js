@@ -365,10 +365,8 @@ async function loadTaskerGrouping() {
 
 function toggleTaskerServer(button) {
     var id = button.dataset.server;
-    if (collapsedServers.has(id)) collapsedServers.delete(id);
-    else collapsedServers.add(id);
-    renderList();
-    var replacement = Array.from(document.querySelectorAll('#listScroll .tasker-server-expand')).find(function(item) {
+    toggleGroup(id, collapsedServers);
+    var replacement = Array.from(document.querySelectorAll('#listScroll .tasker-server')).find(function(item) {
         return item.dataset.server === id;
     });
     if (replacement) replacement.focus();
@@ -386,9 +384,10 @@ async function onServerTaskClick(e, row, toggleStatus) {
     else onRowClick(e, id);
 }
 
-function toggleGroup(grp) {
-    if (collapsedGroups.has(grp)) collapsedGroups.delete(grp);
-    else collapsedGroups.add(grp);
+function toggleGroup(grp, groups) {
+    groups = groups || collapsedGroups;
+    if (groups.has(grp)) groups.delete(grp);
+    else groups.add(grp);
     renderList();
 }
 
@@ -486,24 +485,27 @@ function renderList() {
 }
 
 function renderServerBranch(server, state, tasks, active, search) {
-    var collapsed = !search && collapsedServers.has(server.id);
+    var collapsed = collapsedServers.has(server.id);
     var error = state && state.error;
     var label = error ? 'Offline' : !state || !state.items ? 'Loading…' : '';
     var id = escHtml(server.id), name = escHtml(server.name);
-    return '<div class="group-header tasker-server' + (active ? ' current' : '') + '" onclick="event.stopPropagation()">'
+    var emptyAction = !search && !active && !tasks.length && state && state.items && !error
+        ? '<div class="tasker-server-empty" onclick="event.stopPropagation()">'
+          + '<button type="button" class="btn sm" data-server="' + id + '" aria-label="Select ' + name + '"'
+          + ' onclick="TaskerBridge.switchNode(this.dataset.server)">Select server</button></div>'
+        : '';
+    return '<button type="button" class="group-header tasker-server' + (active ? ' current' : '') + '"'
+        + ' data-server="' + id + '" aria-label="' + name + '" aria-expanded="' + !collapsed + '" aria-current="' + active + '"'
+        + ' onclick="event.stopPropagation();toggleTaskerServer(this)">'
         + '<span class="group-dot"></span>'
-        + '<button type="button" class="group-name tasker-server-name" data-server="' + id + '" aria-pressed="' + active + '"'
-        + ' onclick="TaskerBridge.switchNode(this.dataset.server)">' + name + '</button>'
+        + '<span class="group-name">' + name + '</span>'
         + (label ? '<span class="tasker-server-status" title="' + escHtml(error || '') + '">' + label + '</span>' : '')
         + '<span class="group-count">' + tasks.length + '</span>'
-        + '<button type="button" class="tasker-server-expand" data-server="' + id + '"'
-        + ' aria-label="' + (collapsed ? 'Expand ' : 'Collapse ') + name + '" aria-expanded="' + !collapsed + '"'
-        + (search ? ' disabled' : '') + ' onclick="toggleTaskerServer(this)">'
-        + '<span class="group-chevron' + (collapsed ? ' collapsed' : '') + '">&#9660;</span></button></div>'
-        + (collapsed ? '' : renderTaskRows(tasks, server.id, active, search));
+        + '<span class="group-chevron' + (collapsed ? ' collapsed' : '') + '">&#9660;</span></button>'
+        + (collapsed ? '' : renderTaskRows(tasks, server.id, active) + emptyAction);
 }
 
-function renderTaskRows(filtered, serverId, active, expandGroups) {
+function renderTaskRows(filtered, serverId, active) {
     var inServerTree = serverId !== undefined;
     var tree = buildTaskTree(filtered, 0, serverId), entries = [];
     if (filtered.length) {
@@ -514,7 +516,7 @@ function renderTaskRows(filtered, serverId, active, expandGroups) {
         nodes.forEach(function(node) {
             node.parent = parent;
             entries.push(node);
-            if (node.children && (expandGroups || !collapsedGroups.has(node.key))) visit(node.children, node.path);
+            if (node.children && !collapsedGroups.has(node.key)) visit(node.children, node.path);
         });
     }
     visit(tree, '');
@@ -531,10 +533,9 @@ function renderTaskRows(filtered, serverId, active, expandGroups) {
             var dots = grpRunning > 0
                 ? Array(grpRunning).fill('<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:2px"></span>').join('')
                 : '';
-            var isCollapsed = !expandGroups && collapsedGroups.has(node.key);
+            var isCollapsed = collapsedGroups.has(node.key);
             html += '<div class="group-header" style="--group-depth:' + depth + '"'
-                + ' data-group="' + escHtml(node.key) + '" onclick="event.stopPropagation();'
-                + (expandGroups ? '' : 'toggleGroup(this.dataset.group)') + '">'
+                + ' data-group="' + escHtml(node.key) + '" onclick="event.stopPropagation();toggleGroup(this.dataset.group)">'
                 + '<span class="group-dot"></span>'
                 + '<span class="group-name">' + escHtml(showGrp ? grp.substring(node.parent.length + 1) : grp) + '</span>'
                 + (dots ? '<span>' + dots + '</span>' : '')

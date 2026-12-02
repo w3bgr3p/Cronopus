@@ -1,17 +1,12 @@
 # Changelog
 
-## 1.3.0.0
+## 1.3.0.1
 
-### Since 1.2.0.0 Beta
-
-- Tasker: enable **Config → Interface → Show servers in task tree** to browse and search Local and all saved remote servers in one panel. Expand each server independently, select a server by name, and run or edit a task on its owning server. Unreachable servers are marked **Offline**. The node selector remains the default.
+- Tasker: add **Show servers in task tree** next to **Tasker grouping depth** in Config. Browse and search local and remote tasks in one panel, click anywhere on a server heading to expand or collapse it, and select a task to work on its server. Unreachable servers are marked **Offline**.
 - Tasker Schedule: **Is Active** responds to clicks on both the switch and its status text. Runtime refreshes preserve the control during a click and leave unsaved edits in place until **Save**.
 - Remote Tasker Output: streaming updates preserve text selection. Turning off **Auto-scroll** freezes the displayed log and buffers incoming lines until Auto-scroll resumes.
 - Windows diagnostics: ship a read-only PowerShell collector for Cronopus crash events, process and memory details, and existing dump metadata. The collector writes a local report.
 - Documentation: align the English and Russian BAS, Config, MCP, Remote Tasker, and Tasker guides, and document the new server tree option.
-
-### Also included since the previous stable release, 1.1.3.2
-
 - BAS (Beta): manage and run BrowserAutomationStudio XML projects locally or on saved Windows nodes. Edit supported resources, prepare engines, inspect native logs and reports, and stop owned process trees. The Beta designation applies to the BAS module.
 - Config: optionally start Cronopus with Windows for the current user.
 - MCP and Bridge: inspect SHA-256, file size, and UTC modification time in read-only batches of up to 64 relative paths. Results report missing files and errors individually.
