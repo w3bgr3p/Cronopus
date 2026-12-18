@@ -7,17 +7,18 @@ namespace Cronopus;
 /// <summary>Keep BAS project_path() bound to the operator-selected XML, despite the execution copy.</summary>
 public static class BasProjectContext
 {
-    public static void Apply(XDocument document, string sourcePath)
+    public static void Apply(XDocument document, string sourcePath, BasSeriesLimits? limits = null)
     {
         var script = document.Root?.Element("Script") ?? throw new ArgumentException("BAS Script is required");
         var path = JsonSerializer.Serialize(Path.GetFullPath(sourcePath).Replace('\\', '/'));
         // BAS creates thread contexts after the top-level script runs, discarding a global override.
         // Rewrite direct native calls in executable code; leave strings, comments and canvas metadata intact.
-        script.ReplaceNodes(new XCData(Rewrite(script.Value, path)));
+        script.ReplaceNodes(new XCData(Rewrite(script.Value, path, limits)));
     }
     private static bool Identifier(char c) => char.IsLetterOrDigit(c) || c is '_' or '$' || c > 127;
-    private static string Rewrite(string code, string path)
+    private static string Rewrite(string code, string path, BasSeriesLimits? limits)
     {
+        var sections = 0;
         var result = new StringBuilder(code.Length);
         var expression = true;
         var previous = "";
@@ -52,6 +53,20 @@ public static class BasProjectContext
             {
                 while (i < code.Length && Identifier(code[i])) i++;
                 var token = code[start..i];
+                if (limits != null && token == "section" && previous is not "." and not "function" and not "new")
+                {
+                    var open = TriviaEnd(code, i);
+                    if (open < code.Length && code[open] == '(')
+                    {
+                        if (++sections > 1) throw new ArgumentException("Tasker requires a single BAS execution section.");
+                        i = AfterLimits(code, open + 1);
+                        result.Append($"cronopus_section({limits.Threads},{limits.Count},{limits.Count},");
+                        parens.Push(false);
+                        expression = true;
+                        previous = ",";
+                        continue;
+                    }
+                }
                 if (token == "project_path" && previous is not "." and not "?." and not "function" and not "new")
                 {
                     var open = TriviaEnd(code, i);
@@ -70,7 +85,25 @@ public static class BasProjectContext
             else expression = true;
             previous = c.ToString(); result.Append(c); i++;
         }
-        return result.ToString();
+        if (limits == null) return result.ToString();
+        if (sections == 0) throw new ArgumentException("No standard BAS execution section found.");
+        return limits.Prelude + result;
+    }
+    // BAS emits integer literals or resource references with optional canvas comments.
+    // Reject unfamiliar expressions rather than silently running an unbounded section.
+    private static int AfterLimits(string code, int offset)
+    {
+        for (var n = 0; n < 3; n++)
+        {
+            var start = TriviaEnd(code, offset);
+            var end = start;
+            while (end < code.Length && Identifier(code[end])) end++;
+            var comma = TriviaEnd(code, end);
+            if (end == start || comma >= code.Length || code[comma] != ',')
+                throw new ArgumentException("Cannot enforce Tasker limits on this BAS section. Check the thread, success and failure settings.");
+            offset = comma + 1;
+        }
+        return offset;
     }
     private static int QuotedEnd(string code, int start, char quote)
     {

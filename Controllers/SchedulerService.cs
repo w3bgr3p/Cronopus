@@ -229,7 +229,7 @@ public sealed partial class SchedulerService : IDisposable
 
     private void FireScheduleCore(Db db, Dictionary<string, string> record, string id, DateTime now)
     {
-        var maxThreads = ReadThreads(record);
+        var maxThreads = ReadInstanceLimit(record);
         var spec = ReadZpSpec(record);
         var fractionalPause = spec?.UsesFractionalPause == true;
         var active = CountActiveInstances(id, includeFinishing: fractionalPause);
@@ -258,8 +258,20 @@ public sealed partial class SchedulerService : IDisposable
         if (take == 0)
         {
             if (overlap != "parallel") return;
-            for (var i = 0; i < want; i++) EnqueueItem(db, id, record, priority: 10);
+            var series = record.GetValueOrDefault("executor") == "bas" ? Guid.NewGuid().ToString("N") : "";
+            for (var i = 0; i < want; i++) EnqueueItem(db, id, record, priority: 10, seriesId: series);
             NoteScheduledFire(db, id, record, want);
+            return;
+        }
+
+        if (record.GetValueOrDefault("executor") == "bas")
+        {
+            var continuous = spec is { RepeatMode: "back_to_back" } && spec.How != "once";
+            var remaining = spec == null ? int.MaxValue : ZpSchedule.Remaining(spec, ReadState(record, active, maxThreads));
+            var count = continuous ? remaining : Math.Min(want, remaining);
+            if (count <= 0) return;
+            StartInstance(db, record, now, bas: new BasBatch(count, [], continuous));
+            if (!continuous) NoteScheduledFire(db, id, record, count);
             return;
         }
 
@@ -300,7 +312,8 @@ public sealed partial class SchedulerService : IDisposable
     }
 
     /// <summary>Ёмкость задачи в нитях. Пустое или битое значение — одна нить.</summary>
-    private static int ReadThreads(Dictionary<string, string> record)
+    // A BAS process owns all native worker threads in its series.
+    private static int ReadInstanceLimit(Dictionary<string, string> record)
         => record.GetValueOrDefault("executor") != "bas" && int.TryParse(record.GetValueOrDefault("max_threads", "1"), out var mt) && mt > 0 ? mt : 1;
 
     /// <summary>
@@ -325,7 +338,7 @@ public sealed partial class SchedulerService : IDisposable
     }
 
     private void EnqueueItem(Db db, string scheduleId, Dictionary<string, string> record, int priority,
-                             string origin = OriginSchedule)
+                             string origin = OriginSchedule, string seriesId = "")
     {
         db.InsertDic(new Dictionary<string, string>
         {
@@ -337,6 +350,7 @@ public sealed partial class SchedulerService : IDisposable
             { "run_id",      "" },
             { "args_b64",    record.GetValueOrDefault("args", "") },
             { "origin",      origin },
+            { "series_id",   seriesId },
         }, QueueTable);
     }
 
@@ -392,7 +406,7 @@ public sealed partial class SchedulerService : IDisposable
         if (schedRows.Count == 0) return;
 
         var record     = ParseRow(schedRows[0], schedCols);
-        var maxThreads = ReadThreads(record);
+        var maxThreads = ReadInstanceLimit(record);
 
         var qCols = db.GetTableColumns(QueueTable);
         if (qCols.Count == 0) return;
@@ -410,6 +424,19 @@ public sealed partial class SchedulerService : IDisposable
             var qRecord = ParseRow(raw.Split('·')[0], qCols);
             var qUuid   = qRecord.GetValueOrDefault("uuid", "");
             if (string.IsNullOrEmpty(qUuid)) return;
+
+            if (record.GetValueOrDefault("executor") == "bas")
+            {
+                var origin = qRecord.GetValueOrDefault("origin") == OriginManual ? OriginManual : OriginSchedule;
+                var series = SqlValue(qRecord.GetValueOrDefault("series_id", ""));
+                var ids = db.Query($"SELECT uuid FROM {QueueTable} WHERE schedule_id = '{scheduleId}' AND status = 'pending' AND origin = '{origin}' AND COALESCE(series_id,'') = '{series}' ORDER BY priority, queued_at, uuid LIMIT {MaxManualBurst}")
+                    .Split('·', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (ids.Length == 0) return;
+                var batch = new BasBatch(ids.Length, ids, false);
+                batch.SetQueueStatus(db, "running");
+                StartInstance(db, record, DateTime.UtcNow, automatic: origin != OriginManual, bas: batch);
+                return;
+            }
 
             var argsB64 = qRecord.GetValueOrDefault("args_b64", "");
             db.Query($"UPDATE \"{QueueTable}\" SET \"status\" = 'running' WHERE \"uuid\" = '{qUuid}'");
@@ -436,7 +463,7 @@ public sealed partial class SchedulerService : IDisposable
 
         var record = ReadScheduleRow(db, scheduleId);
         if (record?.GetValueOrDefault("enabled") != "true") return;
-        if (CountActiveInstances(scheduleId) >= ReadThreads(record)) return;
+        if (CountActiveInstances(scheduleId) >= ReadInstanceLimit(record)) return;
 
         // Скрипт, падающий за миллисекунду, в режиме «Подряд» иначе крутился бы вхолостую.
         var since = DateTime.UtcNow - _lastLaunch.GetValueOrDefault(scheduleId, DateTime.MinValue);
@@ -461,7 +488,7 @@ public sealed partial class SchedulerService : IDisposable
     /// запусков из одного тика посчитала бы ёмкость свободной столько раз, сколько
     /// нитей запрашивает, — регистрация в _running происходит уже после await.
     /// </summary>
-    private void StartInstance(Db db, Dictionary<string, string> record, DateTime firedAt, string? queueUuid = null, TimeSpan delay = default, bool automatic = true)
+    private void StartInstance(Db db, Dictionary<string, string> record, DateTime firedAt, string? queueUuid = null, TimeSpan delay = default, bool automatic = true, BasBatch? bas = null)
     {
         if (Stopping) return;
         var id   = record.GetValueOrDefault("id", "");
@@ -486,6 +513,7 @@ public sealed partial class SchedulerService : IDisposable
                     if (Stopping) return;
                     if (automatic && !AutomaticLaunchAllowed(db, id))
                     {
+                        bas?.SetQueueStatus(db, "pending");
                         if (queueUuid != null)
                             db.Query($"UPDATE \"{QueueTable}\" SET \"status\" = 'pending' WHERE \"uuid\" = '{SqlValue(queueUuid)}'");
                         return;
@@ -496,7 +524,7 @@ public sealed partial class SchedulerService : IDisposable
                 // Время старта, а не время решения: иначе uptime нити врал бы на разнос.
                 var startedAt = delay > TimeSpan.Zero ? DateTime.UtcNow : firedAt;
                 using (TaskRunContext.Enter(runContext))
-                    await LaunchFromQueue(db, own, startedAt, queueUuid, runContext.RunId, slot);
+                    await LaunchFromQueue(db, own, startedAt, queueUuid, runContext.RunId, slot, bas);
             }
             catch (Exception ex) { _log?.Error($"[scheduler] launch failed id={id}: {ex.Message}"); }
             finally
@@ -537,7 +565,7 @@ public sealed partial class SchedulerService : IDisposable
         }
     }
 
-    private async Task LaunchFromQueue(Db db, Dictionary<string, string> record, DateTime firedAt, string? queueUuid, string runId, IDisposable? threadSlot = null)
+    private async Task LaunchFromQueue(Db db, Dictionary<string, string> record, DateTime firedAt, string? queueUuid, string runId, IDisposable? threadSlot = null, BasBatch? bas = null)
     {
         var id         = record.GetValueOrDefault("id", "");
         var name       = record.GetValueOrDefault("name", id);
@@ -601,7 +629,7 @@ public sealed partial class SchedulerService : IDisposable
 
         if (executor == "bas")
         {
-            await LaunchBas(db, id, name, scriptPath, payloadValues, firedAt, runId, queueUuid, threadSlot, timeoutSec, broadcast);
+            await LaunchBas(db, id, name, scriptPath, payloadValues, firedAt, runId, bas ?? new BasBatch(1, [], false), record, threadSlot, timeoutSec, broadcast);
             return;
         }
 
@@ -1041,7 +1069,7 @@ public sealed partial class SchedulerService : IDisposable
         UpdateStatus(db, id, CountActiveInstances(id) > 0 ? "running" : status, DateTime.UtcNow, exitCode, output, runId);
     }
 
-    private void UpdateStatus(Db db, string id, string status, DateTime lastRun, string exitCode, string output, string runId = "")
+    private void UpdateStatus(Db db, string id, string status, DateTime lastRun, string exitCode, string output, string runId = "", bool countRun = true)
     {
         var safe = output
             .Replace("'", "''")
@@ -1050,7 +1078,7 @@ public sealed partial class SchedulerService : IDisposable
             .Replace("\r", "");
 
         string incrSql = "";
-        if (exitCode != "")
+        if (countRun && exitCode != "")
         {
             bool isPostgre = db.Mode == dbMode.Postgre;
             string castTotal   = isPostgre
@@ -1443,11 +1471,16 @@ public sealed partial class SchedulerService : IDisposable
             ? record
             : new Dictionary<string, string>(record) { ["args"] = argsOverride };
 
-        for (var i = 0; i < count; i++)
-            EnqueueItem(db, id, queued, priority: 0, origin: OriginManual);
+        var bas = record.GetValueOrDefault("executor") == "bas";
+        var series = bas ? Guid.NewGuid().ToString("N") : "";
+        using (IDisposable? batchGate = bas ? DiagTrace.Gate(_controlGate, "controlGate") : null)
+        {
+            for (var i = 0; i < count; i++)
+                EnqueueItem(db, id, queued, priority: 0, origin: OriginManual, seriesId: series);
+        }
 
         if (count > 1)
-            _log?.Info($"[{record.GetValueOrDefault("name", id)}] залп: {count} прогонов в очередь, нитей {ReadThreads(record)}");
+            _log?.Info($"[{record.GetValueOrDefault("name", id)}] залп: {count} прогонов в очередь, нитей {record.GetValueOrDefault("max_threads", "1")}");
 
         DrainQueueFor(db, id);
         return count;

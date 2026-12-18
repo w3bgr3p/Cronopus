@@ -200,7 +200,6 @@ public sealed partial class TaskerService
         var previousExecutor = string.IsNullOrEmpty(existing) ? "" : db.Get("executor", Table, where: where);
         if (record.GetValueOrDefault("executor", previousExecutor) == "bas")
         {
-            record["max_threads"] = "1";
             record["args"] = "";
             record["payload_schema"] = "[]";
             if (previousExecutor != "bas" || record.ContainsKey("script_path") || record.ContainsKey("payload_values"))

@@ -1426,11 +1426,6 @@ function renderSettings(s) {
         + '<div class="form-actions"><button class="btn primary bulk-save" onclick="saveSchedule(\'' + escHtml(id) + '\')">' + _saveLabel() + '</button></div>'
         + '</div>';
 
-    if (s.executor === 'bas') {
-        var threads = document.getElementById('f_max_threads');
-        threads.value = '1';
-        threads.disabled = true;
-    }
     if (s.executor === 'xml') browserSyncRows();
     onThreadsChanged();
 }
@@ -2981,6 +2976,10 @@ function onThreadsChanged() {
                  parallel:     'extra runs queue up and start as threads free up',
                  kill_restart: 'running instances are stopped and started again' }[oEl.value] || '';
 
+    if (document.getElementById('f_executor')?.value === 'bas') {
+        hint.textContent = 'One BAS engine runs the series with up to ' + n + ' concurrent workers.';
+        return;
+    }
     hint.textContent = n > 1
         ? 'The scheduler tops up to ' + n + ' threads, starts are spread over 1-5 s. '
           + 'When all of them are busy — ' + full + '.'

@@ -25,5 +25,14 @@ static class ContextCases
         BasProjectContext.Apply(division, source);
         if (!division.Root!.Element("Script")!.Value.Contains("4 / " + path + ".length")) throw new Exception("Division mistaken for regex");
         Console.WriteLine("PASS original project path rewriting preserves literals, comments, member calls and CDATA");
+        const string prefix = "var text='section(2,3,4,0)'; /* section(5,6,7,0) */ obj.section(8,9,10);\n";
+        const string section = "section(RESOURCE_1 /*{{Thread}}*/,1000000 /*1000000*/,1000000 /*1000000*/,0,function(){})!";
+        var limits = new XDocument(new XElement("BrowserAutomationStudioProject", new XElement("Script", prefix + section)));
+        BasProjectContext.Apply(limits, source);
+        if (limits.Root!.Element("Script")!.Value != prefix + section) throw new Exception("Native limits changed outside Tasker");
+        BasProjectContext.Apply(limits, source, new BasSeriesLimits(3, 5));
+        if (!limits.Root.Element("Script")!.Value.EndsWith(prefix + "cronopus_section(3,5,5,0,function(){})!"))
+            throw new Exception("Tasker section limit rewrite failed");
+        Console.WriteLine("PASS Tasker limits BAS resources and numeric repeat settings without rewriting comments or literals");
     }
 }

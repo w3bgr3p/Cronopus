@@ -14,6 +14,9 @@ public sealed partial class BasControlClient(string root, string? preparedEngine
     private readonly CancellationTokenSource _lifetime = new();
     public event Action<string, JsonElement>? Message;
     internal event Action<int>? ProcessStarted;
+    internal BasSeriesLimits? Series { get; init; }
+    internal event Action<bool>? AttemptFinished;
+    internal Func<bool>? ContinueSeries { get; init; }
     private void Log(string type, string text) => Message?.Invoke(type, JsonSerializer.SerializeToElement(new { text }));
     public async Task StartAsync(BasProject project, CancellationToken ct)
     {
@@ -71,7 +74,8 @@ public sealed partial class BasControlClient(string root, string? preparedEngine
         // Keep source XML and its resources untouched; only the owned engine receives a copy.
         BasRunStorage.Prune(Path.Combine(root, "runs"));
         var logs = Path.Combine(root, "runs", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(logs);
-        BasProjectContext.Apply(prepared.Document, project.ProjectPath);
+        BasProjectContext.Apply(prepared.Document, project.ProjectPath, Series);
+        if (Series != null) Log("engine", $"Tasker: {Series.Threads} thread(s), {(Series.Count == int.MaxValue ? "continuous" : Series.Count + " executions")}");
         prepared.Document.Save(Path.Combine(directory, "project.xml"));
         // Fresh defaults prevent a previous Actual.xml from overriding this launch's inputs.
         foreach (var name in new[] { "Actual.xml", "Actual.xml.default.xml" })
@@ -92,6 +96,7 @@ public sealed partial class BasControlClient(string root, string? preparedEngine
             {
                 ct.ThrowIfCancellationRequested(); ReadLogs(logs, offsets);
                 if (DateTime.UtcNow >= nextBudgetCheck) { BasRunStorage.CheckActive(logs); nextBudgetCheck = DateTime.UtcNow.AddSeconds(5); }
+                if (ContinueSeries?.Invoke() == false) throw new OperationCanceledException(ct);
                 await Task.Delay(250, ct);
             }
             await process.WaitForExitAsync(ct); BasRunStorage.CheckActive(logs); ReadLogs(logs, offsets);
@@ -100,9 +105,10 @@ public sealed partial class BasControlClient(string root, string? preparedEngine
             if (report == null) throw new BasFunctionException("BAS exited with code " + process.ExitCode + " without an execution report. XML execution is unconfirmed.");
             if (new FileInfo(report).Length > 262144) throw new BasFunctionException("BAS execution report exceeds 256 KiB; inspect its native output files.");
             var text = await File.ReadAllTextAsync(report, ct);
+            if (Series != null) text = Series.NormalizeReport(text);
             Log("report", text);
             var successes = Number(text, "Success"); var failures = Number(text, "Fails");
-            if (process.ExitCode != 0 || failures > 0 || !Regex.IsMatch(text, @"Final Message\s*:\s*Success"))
+            if (process.ExitCode != 0 || (Series == null && failures > 0) || !Regex.IsMatch(text, Series == null ? @"Final Message\s*:\s*Success" : @"Final Message\s*:\s*(Success|Too Much Fails)"))
                 throw new BasFunctionException("BAS execution failed. " + text);
             return JsonSerializer.SerializeToElement(new { processId = process.Id, exitCode = process.ExitCode, successes, failures, report = text, logsDirectory = logs });
         }

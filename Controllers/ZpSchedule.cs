@@ -416,6 +416,10 @@ public static class ZpSchedule
     /// Диапазоны должны разворачиваться в одно и то же число на каждом тике,
     /// поэтому Random сеется временем включения расписания, а не часами.
     /// </summary>
+    internal static int Remaining(ZpScheduleSpec spec, State state) => spec.EndMode == "count"
+        ? Math.Max(0, spec.EndCount.Pick(SeededRandom(state.StartedAt)) - state.Runs)
+        : int.MaxValue;
+
     private static Random SeededRandom(DateTime? startedAt, DateTime? day = null)
     {
         var seed = (startedAt ?? DateTime.UnixEpoch).Ticks / TimeSpan.TicksPerSecond;
