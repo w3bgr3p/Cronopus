@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.1.0
+
+- Tasker: move BrowserAutomationStudio XML projects into Tasker as the **bas** executor. Existing BAS projects are imported with scheduling disabled. Edit resources in **Payload**, run projects locally or on saved Windows nodes, and follow native logs and reports in **Output**.
+- BAS (Beta): run a series in one engine process. **Executions** counts successes and failures together, **Threads** sets the worker limit, and **Back to back** keeps the engine running until the schedule stops. Tasker updates counters as attempts finish and leaves the source XML unchanged.
+- BAS (Beta): reuse cached engine files across projects, remove private runtime folders after each series, and clean up abandoned runtimes at startup.
+- Tasker Schedule: accept fractional minutes in **With a pause** and show sub-minute launch times in **Preview**. Enter **0.5** for 30 seconds. Existing schedules keep their values in minutes.
+- Tasker: restore executor icons beside task names in local and remote task trees.
+- Windows: open the existing dashboard when Cronopus is launched again from the same folder to prevent a second scheduler from starting.
+- MCP: support **bas** when creating and updating Tasker tasks.
+- Documentation: update the English and Russian BAS and Tasker guides for the new executor and execution settings.
+
 ## 1.3.0.1
 
 - Tasker: add **Show servers in task tree** next to **Tasker grouping depth** in Config. Browse and search local and remote tasks in one panel, click anywhere on a server heading to expand or collapse it, and select a task to work on its server. Unreachable servers are marked **Offline**.
