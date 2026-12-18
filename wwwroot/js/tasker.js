@@ -505,6 +505,31 @@ function renderServerBranch(server, state, tasks, active, search) {
         + (collapsed ? '' : renderTaskRows(tasks, server.id, active) + emptyAction);
 }
 
+// Isolate SVG gradient IDs across repeated icons in local and remote rows.
+const taskIconSources = new Map();
+function taskExecutorIcon(executor) {
+    const key = String(executor || '').toLowerCase();
+    const label = escHtml(key || 'Unknown executor');
+    let icon;
+    if (key === 'bas' || key === 'xml') {
+        icon = window.ICONS?.[key];
+    } else if (key === 'bat') {
+        icon = '<svg viewBox="0 0 16 16" fill="none" stroke="var(--bg)" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6"/></svg>';
+    } else if (key === 'cmd') {
+        icon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="2" width="14" height="12" rx="1"/><path d="m4 5 3 3-3 3m4 0h4"/></svg>';
+    } else if (key === 'npm') {
+        icon = '<svg viewBox="0 0 16 16" fill="var(--red)"><path fill-rule="evenodd" d="M1 1h14v14H1zM4 4v9h4V6h2v7h2V4z"/></svg>';
+    } else if (Object.hasOwn(window.EXEC_ICONS || {}, key)) {
+        if (!taskIconSources.has(key)) {
+            const svg = window.EXEC_ICONS[key].replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ');
+            taskIconSources.set(key, 'data:image/svg+xml,' + encodeURIComponent(svg));
+        }
+        icon = '<img alt="" src="' + taskIconSources.get(key) + '">';
+    }
+    return '<span class="row-executor" role="img" aria-label="' + label + '" title="' + label + '">'
+        + (icon || '?') + '</span>';
+}
+
 function renderTaskRows(filtered, serverId, active) {
     var inServerTree = serverId !== undefined;
     var tree = buildTaskTree(filtered, 0, serverId), entries = [];
@@ -571,7 +596,8 @@ function renderTaskRows(filtered, serverId, active) {
                   + (inServerTree ? 'onServerTaskClick(event,this.parentElement,true)' : 'toggleEnabled(this.parentElement.dataset.id,this.dataset.enabled)') + '"></span>'
                 : '<span class="row-dot ondemand" title="No schedule"></span>')
             + '<div class="row-info">'
-            + '<div class="row-name">' + escHtml(showGrp ? shortName : (s.name || '(unnamed)')) + '</div>'
+            + '<div class="row-title">' + taskExecutorIcon(s.executor)
+            + '<div class="row-name">' + escHtml(showGrp ? shortName : (s.name || '(unnamed)')) + '</div></div>'
             + '<div class="row-sub">' + escHtml(trigger) + (lastRun ? ' · ' + lastRun : '')
             + '<span class="row-mem"' + (currentNode ? ' data-mem="' + escHtml(s.id) + '"' : '') + '>'
             + (function() { var t = currentNode && _resources && _resources.Tasks && _resources.Tasks[s.id]; return t && t.Processes ? ' · ' + fmtMB(t.MemoryMB) + (t.CpuPct >= 0 ? ' · ' + t.CpuPct.toFixed(1) + '%' : '') : ''; })()
@@ -1334,7 +1360,7 @@ function newSchedule() {
 // пишет выпадашка скриптов проекта.
 
 var EXECUTORS = ['python','node','ts-node','npm','exe','cmd','bat','bash','ps1',
-                 'csx','xml'];
+                 'csx','xml','bas'];
 
 var EXECUTOR_SPEC = {
     'python':       { label: 'Script (.py)',      pick: 'file'   },
@@ -1347,6 +1373,7 @@ var EXECUTOR_SPEC = {
     'bash':         { label: 'Script (.sh)',      pick: 'file'   },
     'ps1':          { label: 'Script (.ps1)',     pick: 'file'   },
     'csx':          { label: 'Script (.csx)',     pick: 'file'   },
+    'bas':          { label: 'BAS project (.xml)', pick: 'file', noArgs: true },
     'xml':          { label: 'Template (.xml)',   pick: 'file'   },
 };
 
@@ -1399,6 +1426,11 @@ function renderSettings(s) {
         + '<div class="form-actions"><button class="btn primary bulk-save" onclick="saveSchedule(\'' + escHtml(id) + '\')">' + _saveLabel() + '</button></div>'
         + '</div>';
 
+    if (s.executor === 'bas') {
+        var threads = document.getElementById('f_max_threads');
+        threads.value = '1';
+        threads.disabled = true;
+    }
     if (s.executor === 'xml') browserSyncRows();
     onThreadsChanged();
 }
@@ -1429,6 +1461,13 @@ function venvRowHtml(s, id) {
 /// Смена экзекутора перерисовывает форму: набор полей у каждого свой.
 function onExecutorChange() {
     var s = _formSnapshot();
+    if (s.executor === 'bas' || taskDraft?.executor === 'bas') {
+        s.payload_schema = '[]';
+        s.payload_values = '{}';
+        s.args = '';
+        delete s._scriptPayload;
+        delete s._basPath;
+    }
     taskDraft = s;
     formDirty = true;
     renderSettings(s);
@@ -1811,7 +1850,7 @@ function zpFormHtml(s) {
 
         + '<div class="form-label" id="z_repeat_label">Repeat mode</div>'
         + scheduleChoicesHtml('z_repeat_mode', 'Repeat mode', z.repeat.mode, [['back_to_back','Back to back'],['pause','With a pause'],['regular','Fixed rate'],['spread','Spread over window']])
-        + '<div class="form-label" id="z_repeat_min_label">Minutes</div>'
+        + '<div class="form-label" id="z_repeat_min_label" title="0.5 minutes = 30 seconds in With a pause mode">Minutes</div>'
         + rangeInputsHtml('z_repeat', z.repeat.min, z.repeat.max)
 
         + '<div class="form-label" id="z_end_label">Finish</div>'
@@ -1826,9 +1865,9 @@ function zpFormHtml(s) {
 /// «Точное число или диапазон» — в ZP это одна строка с двумя полями.
 function rangeInputsHtml(prefix, min, max) {
     return '<div id="' + prefix + '_wrap" style="display:flex;gap:4px;align-items:center;">'
-        + '<input class="form-input" id="' + prefix + '_min" type="number" min="1" value="' + (min || 1) + '" style="width:70px">'
+        + '<input class="form-input" id="' + prefix + '_min" type="number" min="1" value="' + escHtml(String(min ?? 1)) + '" style="width:70px">'
         + '<span style="color:var(--text2);font-size:10px;">to</span>'
-        + '<input class="form-input" id="' + prefix + '_max" type="number" min="1" value="' + (max || min || 1) + '" style="width:70px">'
+        + '<input class="form-input" id="' + prefix + '_max" type="number" min="1" value="' + escHtml(String(max ?? min ?? 1)) + '" style="width:70px">'
         + '</div>';
 }
 
@@ -1850,6 +1889,12 @@ function zpSyncRows() {
     _show('z_repeat_section', !once);
     _row('z_repeat_label',    'z_repeat_mode_choices', !once);
     _row('z_repeat_min_label','z_repeat_wrap',    !once && (repeat === 'pause' || repeat === 'regular'));
+    ['z_repeat_min', 'z_repeat_max'].forEach(function(id) {
+        var input = document.getElementById(id);
+        input.min = repeat === 'pause' ? '0.01' : '1';
+        input.step = repeat === 'pause' ? 'any' : '1';
+        input.required = !once && repeat === 'pause';
+    });
 
     _show('z_end_section',    !once);
     _row('z_end_label',       'z_end_mode_choices', !once);
@@ -1882,6 +1927,8 @@ function zpSetWindow(i, key, val) { if (_zp.windows[i]) _zp.windows[i][key] = va
 
 /// Форма → JSON для колонки schedule_json.
 function collectZp() {
+    var repeatMode = _val('z_repeat_mode', 'pause');
+    var readRepeat = repeatMode === 'pause' ? _decimal : _num;
     var weekdays = [];
     document.querySelectorAll('#z_weekdays .wd-btn.wd-on').forEach(function(b) {
         weekdays.push(parseInt(b.getAttribute('data-bit')));
@@ -1896,9 +1943,14 @@ function collectZp() {
             max: _num('z_attempts_max', 1),
         },
         windows:   _zp.windows.filter(function(w) { return w.from && w.to; }),
-        repeat:    { mode: _val('z_repeat_mode', 'pause'), min: _num('z_repeat_min', 10), max: _num('z_repeat_max', 10) },
+        repeat:    { mode: repeatMode, min: readRepeat('z_repeat_min', 10), max: readRepeat('z_repeat_max', 10) },
         end:       { mode: _val('z_end_mode', 'never'), at: _val('z_end_at', ''), min: _num('z_end_count_min', 1), max: _num('z_end_count_max', 1) },
     };
+}
+
+function _decimal(id, fallback) {
+    var el = document.getElementById(id);
+    return el ? el.valueAsNumber : fallback;
 }
 
 function _num(id, fallback) {
@@ -2371,6 +2423,10 @@ function collectScheduleFields(prev) {
 }
 
 async function saveSchedule(existingId) {
+    if (_val('f_schedule_mode', '') === 'zp' && _val('z_how', 'once') !== 'once'
+        && _val('z_repeat_mode', '') === 'pause'
+        && (!document.getElementById('z_repeat_min').reportValidity()
+            || !document.getElementById('z_repeat_max').reportValidity())) return;
     var operationContext = _taskerContext();
     captureTaskDraft();
     var prev = schedules.find(function(x) { return x.id === selectedId; }) || {};
@@ -2482,6 +2538,12 @@ async function uploadSchedule(id) {
     if (!draft.script_path) { Dialog.error('Choose a task file first.'); return; }
     if (!(await prepareScriptPayload(draft, source.script_path || ''))) return;
     if (!_taskerCurrent(context) || selectedId !== id) return;
+    if (draft.executor === 'bas' && draft.payload_values === undefined) {
+        var response = await taskerFetch('/tasker/payload?id=' + encodeURIComponent(id));
+        if (!response.ok) { Dialog.error('Cannot load BAS overrides'); return; }
+        draft.payload_values = (await response.json()).values;
+        if (!_taskerCurrent(context) || selectedId !== id) return;
+    }
     await window.TaskerUpload.task(draft);
 }
 
@@ -3055,6 +3117,7 @@ var pmScriptPath = null;
 var pmLoaded = false;
 
 async function renderPayloadTab(s) {
+    if (s.executor === 'bas') return renderBasPayload(s);
     var body = document.getElementById('detailBody');
     if (pmLoaded && pmScheduleId === s.id && pmScriptPath === s.script_path && document.getElementById('payloadEditor')) return;
     body.innerHTML = document.getElementById('payloadTemplate').innerHTML;
@@ -3407,7 +3470,7 @@ setInterval(function() {
             window.TaskerBridge.status('Offline · ' + e.message);
     });
 }, 3000);
-loadResources();
+if (document.getElementById?.('headerStats')) loadResources();
 setInterval(loadResources, 5000);
 
 window.addEventListener('resize', function() {
@@ -3445,6 +3508,12 @@ async function onScriptPathChange() {
 async function prepareScriptPayload(draft, oldPath) {
     if (!draft) return true;
     var path = (draft.script_path || '').trim();
+    if (draft.executor === 'bas') {
+        if (path !== (draft._basPath ?? oldPath.trim())) draft.payload_values = '{}';
+        draft._basPath = path;
+        draft.payload_schema = '[]';
+        return true;
+    }
     var request = draft._scriptPayload;
     if (request && request.path === path && draft._scriptPayloadLoaded === request) return true;
     if (!request && path === oldPath.trim()) return true;
@@ -3480,7 +3549,7 @@ function pickPath(mode) {
     var taskId = selectedId;
 
     var extByExec = {
-        'xml': 'xml', 'csx': 'csx',
+        'bas': 'bas', 'xml': 'xml', 'csx': 'csx',
         'python': 'py', 'node': 'js', 'ts-node': 'js', 'ps1': 'ps1',
         'exe': 'exe', 'cmd': 'cmd', 'bat': 'cmd', 'bash': 'sh'
     };

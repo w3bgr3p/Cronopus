@@ -148,9 +148,28 @@ public sealed partial class TaskerService
         var rows = db.GetLines(string.Join(",", cols), Table, where: "\"id\" != ''");
 
         var tasks = RowsToList(rows, cols);
+        foreach (var bas in tasks.Where(t => t.GetValueOrDefault("executor") == "bas"))
+            bas.Remove("payload_values");
         foreach (var task in tasks)
             task["defer_reason"] = SchedulerService.DecodeReason(task.GetValueOrDefault("defer_reason", ""));
         await WriteJson(ctx.Response, tasks);
+    }
+
+    private static async Task<bool> ValidateBas(TaskerExchange ctx, string path, string values)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows()) throw new ArgumentException("BAS requires Windows");
+            if (values.Length > 262144) throw new ArgumentException("BAS overrides exceed 256 KiB");
+            BasXmlProject.Prepare(path, string.IsNullOrWhiteSpace(values) ? "{}" : values);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or System.Xml.XmlException or JsonException or UnauthorizedAccessException)
+        {
+            ctx.Response.StatusCode = 400;
+            await WriteJson(ctx.Response, new { ok = false, error = ex.Message });
+            return false;
+        }
     }
 
     private async Task Save(TaskerExchange ctx, Db db)
@@ -177,6 +196,24 @@ public sealed partial class TaskerService
         // Запись с thrw: Query по умолчанию глотает ошибку базы, и Save отвечал ok,
         // хотя строка не легла (так было при отсутствующей таблице).
         var existing = db.Get("id", Table, where: $"\"id\" = '{id}'");
+        var where = $"id='{id}'";
+        var previousExecutor = string.IsNullOrEmpty(existing) ? "" : db.Get("executor", Table, where: where);
+        if (record.GetValueOrDefault("executor", previousExecutor) == "bas")
+        {
+            record["max_threads"] = "1";
+            record["args"] = "";
+            record["payload_schema"] = "[]";
+            if (previousExecutor != "bas" || record.ContainsKey("script_path") || record.ContainsKey("payload_values"))
+            {
+                var path = record.GetValueOrDefault("script_path") ?? db.Get("script_path", Table, where: where);
+                var values = record.GetValueOrDefault("payload_values") ?? (previousExecutor == "bas"
+                    ? BasTaskStorage.Read(db.Get("payload_values", Table, where: where)) : "{}");
+                if (!await ValidateBas(ctx, path, values)) return;
+                record["payload_values"] = BasTaskStorage.Protect(values);
+            }
+        }
+        else if (previousExecutor == "bas" && !record.ContainsKey("payload_values"))
+            record["payload_values"] = "";
         record["edit_version"] = Guid.NewGuid().ToString("N");
         var stage = "update";
         try
@@ -286,7 +323,14 @@ public sealed partial class TaskerService
         var rows = db.GetLines(string.Join(",", cols), Table, where: $"\"id\" = '{id}'");
         if (rows.Count == 0) { ctx.Response.StatusCode = 404; return; }
 
-        var queued = _scheduler.EnqueueManual(id, ParseRow(rows[0], cols), db, count, args);
+        var row = ParseRow(rows[0], cols);
+        if (row.GetValueOrDefault("executor") == "bas" && !string.IsNullOrEmpty(args))
+        {
+            ctx.Response.StatusCode = 400;
+            await WriteJson(ctx.Response, new { error = "Set BAS resources in Payload." });
+            return;
+        }
+        var queued = _scheduler.EnqueueManual(id, row, db, count, args);
         await WriteJson(ctx.Response, new { ok = true, id, queued, args });
     }
 
@@ -372,6 +416,7 @@ public sealed partial class TaskerService
 
         var schema = db.Get("payload_schema", Table, where: $"\"id\" = '{id}'") ?? "";
         var values = db.Get("payload_values", Table, where: $"\"id\" = '{id}'") ?? "";
+        if (db.Get("executor", Table, where: $"id='{id}'") == "bas") values = BasTaskStorage.Read(values);
         await WriteJson(ctx.Response, new { id, schema, values });
     }
 
@@ -388,6 +433,12 @@ public sealed partial class TaskerService
 
         if (!await CheckRevision(ctx, json.Value, db, id)) return;
 
+        if (db.Get("executor", Table, where: $"id='{id}'") == "bas")
+        {
+            if (!await ValidateBas(ctx, db.Get("script_path", Table, where: $"id='{id}'"), values)) return;
+            values = BasTaskStorage.Protect(values);
+            schema = "[]";
+        }
         var nextVersion = Guid.NewGuid().ToString("N");
         var escapedId = id.Replace("'", "''");
         var escapedSchema = schema.Replace("'", "''");
@@ -840,7 +891,7 @@ public sealed partial class TaskerService
     {
         var id         = ctx.Request.QueryString["id"] ?? "";
         var scriptPath = ctx.Request.QueryString["path"] ?? "";
-        var executor   = "python";
+        var executor   = ctx.Request.QueryString["executor"] ?? "python";
         var useVenv    = ctx.Request.QueryString["venv"] == "true";
 
         if (!string.IsNullOrEmpty(id))
@@ -859,6 +910,20 @@ public sealed partial class TaskerService
 
         if (string.IsNullOrWhiteSpace(scriptPath)) { ctx.Response.StatusCode = 400; return; }
 
+        if (executor == "bas")
+        {
+            try
+            {
+                var resources = BasXmlProject.Resources(scriptPath);
+                await WriteJson(ctx.Response, new { ok = true, bas = JsonSerializer.SerializeToElement(resources, JsonSerializerOptions.Web) });
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or System.Xml.XmlException or UnauthorizedAccessException)
+            {
+                ctx.Response.StatusCode = 400;
+                await WriteJson(ctx.Response, new { ok = false, error = ex.Message });
+            }
+            return;
+        }
         if (executor != "python")
         {
             await WriteJson(ctx.Response, new { ok = false, step = "executor", error = $"executor is {executor}, not python" });
@@ -895,6 +960,11 @@ public sealed partial class TaskerService
         var args       = parts.Length > 2 ? parts[2] : "";
         var useVenv    = parts.Length > 3 && parts[3] == "true";
 
+        if (executor == "bas")
+        {
+            await WriteJson(ctx.Response, new { ok = true, command = "FastExecuteScript.exe --silent", skipped = Array.Empty<string>() });
+            return;
+        }
         if (executor == "xml")
         {
             await WriteJson(ctx.Response, new { ok = true, command = "", note = "xml: payload goes to project variables" });
@@ -1083,8 +1153,9 @@ public sealed partial class TaskerService
             return;
         }
 
+        var format = spec.UsesFractionalPause ? "yyyy-MM-dd HH:mm:ss.FFF" : "yyyy-MM-dd HH:mm";
         var preview = ZpSchedule.Preview(spec, now)
-                                .Select(t => t.ToString("yyyy-MM-dd HH:mm"))
+                                .Select(t => t.ToString(format))
                                 .ToList();
         await WriteJson(ctx.Response, new { ok = true, errors = Array.Empty<string>(), times = preview });
     }

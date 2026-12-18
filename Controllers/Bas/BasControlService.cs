@@ -24,6 +24,8 @@ public sealed partial class BasControlService : IAsyncDisposable
     }
     private readonly BridgeStore _store;
     private readonly Func<IBasControlEngine>? _factory;
+    private readonly Task _engineRecovery;
+    internal Task Recovery => _engineRecovery;
     private readonly object _gate = new();
     private readonly Dictionary<string, BasProject> _projects;
     private readonly Dictionary<string, Runtime> _runtime = new();
@@ -36,6 +38,10 @@ public sealed partial class BasControlService : IAsyncDisposable
         var saved = File.Exists(Path.Combine(store.Root, "bas-projects.bin"))
             ? store.ReadPrivate<List<BasProject>>("bas-projects.bin") : new();
         _projects = saved.ToDictionary(p => p.Id);
+        var basRoot = Path.Combine(store.Root, "bas");
+        _engineRecovery = factory == null && Directory.Exists(basRoot)
+            ? Task.Run(() => BasEngineWorkspace.Recover(basRoot))
+            : Task.CompletedTask;
     }
     public IReadOnlyList<BasProjectView> List()
     {

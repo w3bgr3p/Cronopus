@@ -4,6 +4,28 @@ using Cronopus;
 static Process Start(string mode) => Process.Start(new ProcessStartInfo(Environment.ProcessPath!, mode)
     { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
 
+if (args.Contains("--instance-probe"))
+{
+    using var probe = DashboardInstance.TryAcquire(AppContext.BaseDirectory);
+    Console.WriteLine(probe == null ? "duplicate" : "owner");
+    return;
+}
+if (args.Contains("--instance-check"))
+{
+    using (var owner = DashboardInstance.TryAcquire(AppContext.BaseDirectory))
+    {
+        Check(owner != null, "first dashboard owns the installation");
+        using var duplicate = Start("--instance-probe");
+        Check(await duplicate.StandardOutput.ReadLineAsync() == "duplicate", "second process blocked");
+        await duplicate.WaitForExitAsync();
+        using var other = DashboardInstance.TryAcquire(Path.Combine(AppContext.BaseDirectory, "other"));
+        Check(other != null, "separate installation allowed");
+    }
+    using var restart = Start("--instance-probe");
+    Check(await restart.StandardOutput.ReadLineAsync() == "owner", "restart after release");
+    Console.WriteLine("PASS dashboard isolation, duplicate prevention and restart");
+    return;
+}
 if (args.Contains("--lifetime-check"))
 {
     await ProcessLifetimeChecks.Run();

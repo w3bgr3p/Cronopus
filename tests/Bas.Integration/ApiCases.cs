@@ -44,7 +44,11 @@ static class ApiCases
             using var pinned = await client.SendAsync(connection.Id, HttpMethod.Get, "/bridge/v1/bas/projects", null, CancellationToken.None);
             Check(pinned.IsSuccessStatusCode, "pinned BAS request failed");
             Console.WriteLine("PASS authenticated HTTPS BAS routes, mutation deduplication, redaction and certificate-pinned client");
-            if (serve) await Serve(folder, db, store, host);
+            if (serve)
+            {
+                scheduler.ConfigureBas(store, bas);
+                await Serve(folder, db, store, host, tasker);
+            }
             store.RevokeKey(key.Id);
             using var revoked = await http.GetAsync(new Uri(uri, "/bridge/v1/bas/projects"));
             Check((int)revoked.StatusCode == 401, "revoked BAS key accepted");
@@ -58,11 +62,13 @@ static class ApiCases
         using var response = await http.SendAsync(request); var text = await response.Content.ReadAsStringAsync();
         Check(response.IsSuccessStatusCode, path + ": " + text); return JsonDocument.Parse(text).RootElement.Clone();
     }
-    private static async Task Serve(string root, DbConnectionService db, BridgeStore store, BridgeHost host)
+    private static async Task Serve(string root, DbConnectionService db, BridgeStore store, BridgeHost host, TaskerService tasker)
     {
         var dashboard = new EmbeddedServer(new LogsConfig { DashboardPort = "39761", LogsFolder = root, ReportsFolder = root }, db);
-        dashboard.RegisterHandler(new BridgeLocalHandler(store, host)); dashboard.Start();
-        Console.WriteLine("BAS_BROWSER_URL=http://localhost:" + dashboard.Port + "/bas.html");
+        dashboard.RegisterHandler(new BridgeLocalHandler(store, host));
+        dashboard.RegisterHandler(new SchedulerHandler(tasker));
+        dashboard.Start();
+        Console.WriteLine("BAS_BROWSER_URL=http://localhost:" + dashboard.Port + "/tasker.html");
         try { await Task.Delay(TimeSpan.FromMinutes(15)); } finally { dashboard.Stop(); }
     }
     private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }

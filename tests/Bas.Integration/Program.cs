@@ -5,12 +5,18 @@ var root = Path.Combine(Path.GetTempPath(), "cronopus-bas-tests", Guid.NewGuid()
 Directory.CreateDirectory(root);
 try
 {
+    if (args.Contains("--tasker-live"))
+    {
+        await TaskerCases.Run(root, Environment.GetEnvironmentVariable("CRONOPUS_BAS_TEST_ENGINE")!);
+        return;
+    }
     if (args.Contains("--live")) { await LiveCases.Run(root); return; }
     XmlCases.Run(root);
     ContextCases.Run(root);
     StorageCases.Run(root);
     EngineFilesCases.Run(root);
     var source = TestProject.Create(root);
+    await EngineFilesCases.RunCleanup(root, source);
     var store = new BridgeStore(root); var fake = new FakeEngine();
     await using var service = new BasControlService(store, () => fake);
     var saved = service.Save(new BasProjectEdit { Name = "XML", ProjectPath = source });

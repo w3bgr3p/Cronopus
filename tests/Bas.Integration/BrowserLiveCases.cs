@@ -4,7 +4,7 @@ using Cronopus;
 
 static class BrowserLiveCases
 {
-    public static async Task Run(string root, string engine)
+    public static async Task Run(string root, string basRoot)
     {
         var xml = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "fixtures", "context.xml"), LoadOptions.PreserveWhitespace);
         var element = xml.Root!.Element("Script")!;
@@ -33,14 +33,15 @@ static class BrowserLiveCases
         var source = Path.Combine(root, "browser-probe.xml"); xml.Save(source);
         var original = File.ReadAllBytes(source);
         var lines = new List<string>();
-        var isolated = BasEngineFiles.Prepare(Path.GetDirectoryName(engine)!, Path.Combine(root, "browser-engine"), CancellationToken.None);
-        await using var client = new BasControlClient(Path.Combine(root, "browser-run"), isolated);
+        var projectRoot = Path.Combine(basRoot, Guid.NewGuid().ToString("N"));
+        await using var client = new BasControlClient(projectRoot);
         client.Message += (_, message) => lines.Add(message.GetProperty("text").GetString() ?? "");
         await client.StartAsync(new BasProject("browser", "1", "Browser probe", source, "{}", 1), CancellationToken.None);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await client.RunAsync(JsonSerializer.SerializeToElement(new { }), 1, timeout.Token);
         if (!lines.Any(line => line.Contains("CRONOPUS_BROWSER_SNAPSHOT="))) throw new Exception("Native browser snapshot was not confirmed");
         if (!original.SequenceEqual(File.ReadAllBytes(source))) throw new Exception("Browser probe changed source XML");
+        if (Directory.Exists(Path.Combine(projectRoot, "engine"))) throw new Exception("Browser run left its private engine on disk");
         Console.WriteLine("PASS native browser JavaScript snapshot and JSON parsing through BasControlClient; source unchanged");
     }
 }

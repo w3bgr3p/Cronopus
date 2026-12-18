@@ -13,6 +13,7 @@ public sealed partial class BasControlClient(string root, string? preparedEngine
     private string? _engineVersion;
     private readonly CancellationTokenSource _lifetime = new();
     public event Action<string, JsonElement>? Message;
+    internal event Action<int>? ProcessStarted;
     private void Log(string type, string text) => Message?.Invoke(type, JsonSerializer.SerializeToElement(new { text }));
     public async Task StartAsync(BasProject project, CancellationToken ct)
     {
@@ -23,8 +24,7 @@ public sealed partial class BasControlClient(string root, string? preparedEngine
         {
             var shared = Path.Combine(Path.GetDirectoryName(root)!, "_engines");
             var engine = await new BasEnginePackage(shared).PrepareAsync(prepared.EngineVersion, text => Log("engine", text), ct);
-            Log("engine", "Preparing isolated runtime (shared engine binaries)");
-            _executable = await Task.Run(() => BasEngineFiles.Prepare(Path.GetDirectoryName(engine)!, Path.Combine(root, "engine", prepared.EngineVersion), ct), ct);
+            _executable = engine;
         }
         _project = project;
         _engineVersion = prepared.EngineVersion;
@@ -36,6 +36,37 @@ public sealed partial class BasControlClient(string root, string? preparedEngine
         var executable = _executable!;
         var prepared = BasXmlProject.Prepare(project.ProjectPath, parameters.GetRawText());
         if (prepared.EngineVersion != _engineVersion) throw new BasConflictException("XML engine version changed. Release runtime before running this version.");
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        ct = linked.Token;
+        ct.ThrowIfCancellationRequested();
+        if (preparedEngine != null) return await ExecuteAsync(project, prepared, executable, ct);
+
+        using var lease = BasEngineWorkspace.Lock(root);
+        BasEngineWorkspace.Clear(root);
+        try
+        {
+            Log("engine", "Preparing isolated runtime (shared engine binaries)");
+            executable = BasEngineFiles.Prepare(Path.GetDirectoryName(executable)!,
+                Path.Combine(root, "engine", prepared.EngineVersion), ct);
+            return await ExecuteAsync(project, prepared, executable, ct);
+        }
+        finally
+        {
+            // Closing a Windows job can leave worker DLLs mapped briefly.
+            for (var attempt = 0; ; attempt++)
+            {
+                try { BasEngineWorkspace.Clear(root); break; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt == 9) { Log("engine", "BAS engine cleanup failed: " + ex.Message); break; }
+                    await Task.Delay(100);
+                }
+            }
+        }
+    }
+
+    private async Task<JsonElement> ExecuteAsync(BasProject project, BasPreparedProject prepared, string executable, CancellationToken ct)
+    {
         var directory = Path.GetDirectoryName(executable)!;
         // Keep source XML and its resources untouched; only the owned engine receives a copy.
         BasRunStorage.Prune(Path.Combine(root, "runs"));
@@ -47,28 +78,28 @@ public sealed partial class BasControlClient(string root, string? preparedEngine
             if (File.Exists(Path.Combine(directory, name))) File.Delete(Path.Combine(directory, name));
         await File.WriteAllTextAsync(Path.Combine(directory, "settings.ini"),
             "[General]\nDefaultLanguageScript=en\nDefaultLanguageInterface=en\nLogLocation=" + logs.Replace('\\', '/') + "\n", new UTF8Encoding(false), ct);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         using var ownership = new TaskProcessLifetime();
         using var process = new Process { StartInfo = new ProcessStartInfo(executable)
         { WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true } };
         process.StartInfo.ArgumentList.Add("--silent");
         ownership.Start(process);
+        ProcessStarted?.Invoke(process.Id);
         Log("process", "BAS PID " + process.Id + " started · " + project.ProjectPath);
         var offsets = new Dictionary<string, long>(); var nextBudgetCheck = DateTime.UtcNow;
         try
         {
             while (!process.HasExited)
             {
-                linked.Token.ThrowIfCancellationRequested(); ReadLogs(logs, offsets);
+                ct.ThrowIfCancellationRequested(); ReadLogs(logs, offsets);
                 if (DateTime.UtcNow >= nextBudgetCheck) { BasRunStorage.CheckActive(logs); nextBudgetCheck = DateTime.UtcNow.AddSeconds(5); }
-                await Task.Delay(250, linked.Token);
+                await Task.Delay(250, ct);
             }
-            await process.WaitForExitAsync(linked.Token); BasRunStorage.CheckActive(logs); ReadLogs(logs, offsets);
+            await process.WaitForExitAsync(ct); BasRunStorage.CheckActive(logs); ReadLogs(logs, offsets);
             var report = Directory.Exists(Path.Combine(logs, "bas_reports"))
                 ? Directory.EnumerateFiles(Path.Combine(logs, "bas_reports"), "*.txt").OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault() : null;
             if (report == null) throw new BasFunctionException("BAS exited with code " + process.ExitCode + " without an execution report. XML execution is unconfirmed.");
             if (new FileInfo(report).Length > 262144) throw new BasFunctionException("BAS execution report exceeds 256 KiB; inspect its native output files.");
-            var text = await File.ReadAllTextAsync(report, linked.Token);
+            var text = await File.ReadAllTextAsync(report, ct);
             Log("report", text);
             var successes = Number(text, "Success"); var failures = Number(text, "Fails");
             if (process.ExitCode != 0 || failures > 0 || !Regex.IsMatch(text, @"Final Message\s*:\s*Success"))

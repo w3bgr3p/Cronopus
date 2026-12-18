@@ -8,7 +8,7 @@ namespace Cronopus.Mcp;
 public sealed class TaskSettings
 {
     [Description("Task display name")] public string? name { get; set; }
-    [Description("python, node, ts-node, npm, cmd, bat, bash, ps1, exe, csx, csx-internal, xml, internal")] public string? executor { get; set; }
+    [Description("python, node, ts-node, npm, cmd, bat, bash, ps1, exe, csx, csx-internal, xml, bas, internal")] public string? executor { get; set; }
     [Description("Script/project path on the selected node; use absolute paths for files. cmd/internal may use a command/task name.")] public string? script_path { get; set; }
     [Description("Saved command-line arguments")] public string? args { get; set; }
     [Description("Enable automatic scheduling; creation defaults to false")] public bool? enabled { get; set; }
@@ -30,7 +30,7 @@ public sealed class TaskSettings
         if (timeout_seconds < 0) throw new ArgumentException("timeout_seconds must be nonnegative");
         if (schedule_mode != null && schedule_mode is not ("off" or "cron" or "zp")) throw new ArgumentException("schedule_mode must be off, cron or zp");
         if (on_overlap != null && on_overlap is not ("skip" or "parallel" or "queue" or "kill_restart")) throw new ArgumentException("on_overlap must be skip, parallel (queue), or kill_restart");
-        if (executor != null && executor is not ("python" or "node" or "ts-node" or "npm" or "cmd" or "bat" or "bash" or "ps1" or "exe" or "csx" or "csx-internal" or "xml" or "internal"))
+        if (executor != null && executor is not ("python" or "node" or "ts-node" or "npm" or "cmd" or "bat" or "bash" or "ps1" or "exe" or "csx" or "csx-internal" or "xml" or "bas" or "internal"))
             throw new ArgumentException("Unsupported executor; read tasker documentation");
         if (schedule_json is { ValueKind: not JsonValueKind.Object }) throw new ArgumentException("schedule_json must be an object");
         if (browser_json is { ValueKind: not JsonValueKind.Object }) throw new ArgumentException("browser_json must be an object");

@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -29,6 +30,19 @@ var exeIndex = Array.IndexOf(args, "--mcp-exe");
 var exe = exeIndex >= 0 ? Path.GetFullPath(args[exeIndex + 1]) : Path.Combine(AppContext.BaseDirectory, "Cronopus.exe");
 try
 {
+    using var scheduleHttp = new HttpClient();
+    using var previewResponse = await scheduleHttp.PostAsJsonAsync(url + "/tasker/schedule-preview", new
+    {
+        mode = "zp",
+        schedule_json = """{"repeat":{"mode":"pause","min":0.5,"max":0.5}}""",
+    });
+    var preview = await previewResponse.Content.ReadFromJsonAsync<JsonElement>();
+    var previewTimes = preview.GetProperty("times");
+    Check(previewResponse.IsSuccessStatusCode && preview.GetProperty("ok").GetBoolean()
+        && DateTime.Parse(previewTimes[1].GetString()!) - DateTime.Parse(previewTimes[0].GetString()!) == TimeSpan.FromSeconds(30),
+        "Tasker preview lost second-level precision");
+    Console.WriteLine("PASS Tasker HTTP preview returns launches 30 seconds apart");
+
     await using var client = await Connect(["--runtime-file", manifest]);
     var metricsIndex = Array.IndexOf(args, "--metrics");
     if (metricsIndex >= 0) await TokenMetrics.Capture(client, args[metricsIndex + 1]);

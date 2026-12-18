@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace Cronopus;
@@ -9,7 +10,9 @@ namespace Cronopus;
 /// </summary>
 public readonly record struct ZpRange(int Min, int Max)
 {
-    public int Pick(Random rnd) => Max <= Min ? Min : rnd.Next(Min, Max + 1);
+    public int Pick(Random rnd) => Max <= Min ? Min
+        : Max == int.MaxValue ? (int)rnd.NextInt64(Min, (long)Max + 1)
+        : rnd.Next(Min, Max + 1);
 
     public static ZpRange From(JsonElement el, int fallback)
     {
@@ -61,6 +64,8 @@ public sealed class ZpScheduleSpec
 
     public string RepeatMode = "pause";          // back_to_back | pause | regular | spread
     public ZpRange RepeatMinutes = new(10, 10);
+    public (double Min, double Max)? FractionalPauseMinutes;
+    public bool UsesFractionalPause => How != "once" && RepeatMode == "pause" && FractionalPauseMinutes.HasValue;
 
     public string EndMode = "never";             // date | count | never
     public DateTime? EndAt;
@@ -161,10 +166,32 @@ public static class ZpSchedule
             spec.Errors.Add($"Неизвестный режим повтора: {spec.RepeatMode}");
 
         spec.RepeatMinutes = ZpRange.From(rp, 10);
-        if (spec.RepeatMode is "pause" or "regular" && spec.RepeatMinutes.Min < 1)
+        if (spec.RepeatMode == "pause")
+        {
+            var min = ReadPauseMinutes(rp, "min", 10);
+            var max = Math.Max(min, ReadPauseMinutes(rp, "max", min));
+            if (min is < 0.01 || !double.IsFinite(min) || !double.IsFinite(max) || max > int.MaxValue)
+                spec.Errors.Add("Pause must be at least 0.01 minutes and within the supported range");
+            else if (min != Math.Truncate(min) || max != Math.Truncate(max))
+                spec.FractionalPauseMinutes = (min, max);
+            else
+                spec.RepeatMinutes = new((int)min, (int)max);
+        }
+        else if (spec.RepeatMode == "regular" && spec.RepeatMinutes.Min < 1)
             spec.Errors.Add("Пауза между повторами должна быть не меньше 1 минуты");
         if (spec.RepeatMode == "spread" && spec.Windows.Count == 0)
             spec.Errors.Add("Режим «Распределить по интервалу» требует хотя бы один интервал");
+    }
+
+    private static double ReadPauseMinutes(JsonElement range, string name, double fallback)
+    {
+        if (!range.TryGetProperty(name, out var value)) return fallback;
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetDouble(out var number) => number,
+            JsonValueKind.String when double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) => number,
+            _ => double.NaN,
+        };
     }
 
     private static void ParseEnd(JsonElement root, ZpScheduleSpec spec)
@@ -249,6 +276,7 @@ public static class ZpSchedule
     public readonly record struct Decision(bool Fire, int Attempts)
     {
         public static readonly Decision No = new(false, 0);
+        public TimeSpan? RetryAfter { get; init; }
     }
 
     public static Decision ShouldFire(ZpScheduleSpec spec, State state, DateTime now)
@@ -306,9 +334,22 @@ public static class ZpSchedule
     private static Decision PauseDecision(ZpScheduleSpec spec, State state, DateTime now, Random rnd)
     {
         if (state.AtCapacity) return Decision.No;
-        if (state.LastRun.HasValue
-            && (now - state.LastRun.Value).TotalMinutes < spec.RepeatMinutes.Pick(rnd))
-            return Decision.No;
+        if (state.LastRun.HasValue)
+        {
+            var elapsed = now - state.LastRun.Value;
+            if (spec.FractionalPauseMinutes is { } range)
+            {
+                var minutes = range.Min == range.Max ? range.Min : range.Min + rnd.NextDouble() * (range.Max - range.Min);
+                var remaining = TimeSpan.FromMilliseconds(Math.Round(minutes * 60_000)) - elapsed;
+                if (remaining > TimeSpan.Zero) return Decision.No with { RetryAfter = remaining };
+            }
+            else
+            {
+                // Legacy pauses were evaluated with last_run stored at whole-second precision.
+                var legacyElapsed = elapsed + TimeSpan.FromTicks(state.LastRun.Value.Ticks % TimeSpan.TicksPerSecond);
+                if (legacyElapsed.TotalMinutes < spec.RepeatMinutes.Pick(rnd)) return Decision.No;
+            }
+        }
         return new Decision(true, Math.Max(spec.Attempts.Pick(rnd), state.Free));
     }
 
@@ -386,8 +427,8 @@ public static class ZpSchedule
 
     /// <summary>
     /// Ближайшие расчётные запуски — упрощённый аналог отладчика расписания
-    /// ZennoPoster. Прокручивает модель поминутно на сутки вперёд от каждого
-    /// найденного запуска, считая, что предыдущий завершился мгновенно.
+    /// ZennoPoster. Считает, что предыдущий запуск завершился мгновенно.
+    /// Дробные паузы переходят сразу к точному времени следующего повтора.
     /// </summary>
     public static List<DateTime> Preview(ZpScheduleSpec spec, DateTime from, int count = 20, int horizonDays = 90)
     {
@@ -395,7 +436,8 @@ public static class ZpSchedule
         if (!spec.IsValid || count < 1) return result;
 
         var startedAt = spec.StartAt ?? from;
-        var cursor    = new DateTime(from.Year, from.Month, from.Day, from.Hour, from.Minute, 0, from.Kind);
+        var cursor    = spec.UsesFractionalPause ? from
+            : new DateTime(from.Year, from.Month, from.Day, from.Hour, from.Minute, 0, from.Kind);
         var limit     = cursor.AddDays(horizonDays);
         DateTime? lastRun = null;
         var runs = 0;
@@ -410,7 +452,15 @@ public static class ZpSchedule
                 lastRun = cursor;
                 runs   += Math.Max(1, decision.Attempts);
             }
-            cursor = cursor.AddMinutes(1);
+            if (decision.RetryAfter is { } wait)
+            {
+                if (wait >= limit - cursor) break;
+                cursor += wait;
+            }
+            else if (decision.Fire && spec.UsesFractionalPause)
+                continue;
+            else
+                cursor = cursor.AddMinutes(1);
         }
 
         return result;

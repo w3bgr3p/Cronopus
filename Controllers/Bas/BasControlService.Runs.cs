@@ -62,14 +62,19 @@ public sealed partial class BasControlService
         lock (_gate) { if (runtime.Unload == null) runtime.State = "starting"; }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(runtime.Lifetime.Token);
         timeout.CancelAfter(TimeSpan.FromMinutes(15));
-        try { await runtime.Engine.StartAsync(project, timeout.Token); lock (_gate) { if (runtime.Unload == null) runtime.State = "ready"; } }
+        try
+        {
+            await _engineRecovery.WaitAsync(timeout.Token);
+            await runtime.Engine.StartAsync(project, timeout.Token);
+            lock (_gate) { if (runtime.Unload == null) runtime.State = "ready"; }
+        }
         catch (Exception ex)
         {
             lock (_gate) { if (runtime.Unload == null) runtime.State = "failed"; runtime.Error = Redact(project, ex.Message); }
             throw;
         }
     }
-    private static string Redact(BasProject project, string text)
+    internal static string Redact(BasProject project, string text)
     {
         using var values = JsonDocument.Parse(project.Parameters);
         foreach (var value in values.RootElement.EnumerateObject())

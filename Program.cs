@@ -59,6 +59,23 @@ if (args.Contains("--import-legacy", StringComparer.OrdinalIgnoreCase))
     try { LegacyDataImport.Run(); return 0; }
     catch (Exception ex) { Console.Error.WriteLine($"Legacy data import failed: {ex.Message}"); return 1; }
 }
+using var dashboardInstance = DashboardInstance.TryAcquire(AppContext.BaseDirectory);
+if (dashboardInstance == null)
+{
+    if (!args.Contains("--headless", StringComparer.OrdinalIgnoreCase))
+    {
+        try
+        {
+            using var connection = new Cronopus.Mcp.McpConnection(Cronopus.Mcp.McpOptions.Parse([]));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var origin = await connection.DashboardOrigin(timeout.Token);
+            Process.Start(new ProcessStartInfo(new Uri(origin, "/?page=tasker").AbsoluteUri)
+                { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"Dashboard already running: {ex.Message}"); }
+    }
+    return 0;
+}
 if (AppUpdateService.TryApplyOnStartup(args)) return 0;
 
 try
@@ -105,6 +122,7 @@ try
     var bridgeStore = new BridgeStore();
     var bridgeHost = new BridgeHost(bridgeStore, taskerService, schedulerService);
     await using var basControl = bridgeHost.Bas;
+    schedulerService.ConfigureBas(bridgeStore, basControl);
     dashboardService.RegisterHandler(new BridgeLocalHandler(bridgeStore, bridgeHost));
     dashboardService.RegisterHandler(new TaskControlHandler(schedulerService));
     dashboardService.RegisterHandler(new TasksControlHandler(schedulerService));

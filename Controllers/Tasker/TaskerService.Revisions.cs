@@ -34,6 +34,8 @@ public sealed partial class TaskerService
         if (string.IsNullOrEmpty(db.Get("id", Table, where: $"\"id\" = '{id}'")))
         { ctx.Response.StatusCode = 404; await WriteJson(ctx.Response, new { error = "Task not found" }); return; }
         var data = fields.ToDictionary(x => x, x => db.Get(x, Table, where: $"\"id\" = '{id}'") ?? "");
+        if (data.GetValueOrDefault("executor") == "bas")
+            data["payload_values"] = BasTaskStorage.Read(data.GetValueOrDefault("payload_values", ""));
         data["_revision"] = _databaseEpoch + ":" + data.GetValueOrDefault("edit_version", "1");
         await WriteJson(ctx.Response, data);
     }

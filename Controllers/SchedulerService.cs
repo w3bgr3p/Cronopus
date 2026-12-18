@@ -23,6 +23,7 @@ public sealed partial class SchedulerService : IDisposable
 
     /// <summary>Когда по каждой задаче в последний раз стартовала нить.</summary>
     private readonly ConcurrentDictionary<string, DateTime> _lastLaunch = new();
+    private readonly Dictionary<(Db Database, string Id), DateTime> _pauseWakeups = new();
 
     /// <summary>Минимальный зазор между доливами нитей одной задачи.</summary>
     private static readonly TimeSpan RefillFloor = TimeSpan.FromSeconds(2);
@@ -179,17 +180,64 @@ public sealed partial class SchedulerService : IDisposable
     {
         using (DiagTrace.Gate(_controlGate, "controlGate"))
         {
-            if (!AutomaticLaunchAllowed(db, id)) return;
+            if (Stopping || !AutomaticLaunchAllowed(db, id)) return;
+            if (ReadZpSpec(record)?.UsesFractionalPause == true)
+            {
+                var current = ReadScheduleRow(db, id);
+                if (current == null || ReadZpSpec(current)?.UsesFractionalPause != true) return;
+                record = current;
+                now = DateTime.UtcNow;
+            }
             FireScheduleCore(db, record, id, now);
+        }
+    }
+
+    private Dictionary<string, string>? ReadScheduleRow(Db db, string id)
+    {
+        var columns = RowColumns(db);
+        if (columns.Count == 0) return null;
+        var rows = db.GetLines(string.Join(",", columns), Table, where: $"\"id\" = '{SqlValue(id)}'");
+        return rows.Count == 0 ? null : ParseRow(rows[0], columns);
+    }
+
+    // Called under _controlGate. The regular tick handles waits of a minute or longer.
+    private void QueuePauseWakeup(Db db, string id, DateTime due)
+    {
+        var key = (db, id);
+        if (_pauseWakeups.TryGetValue(key, out var pending) && pending <= due) return;
+        _pauseWakeups[key] = due;
+        _ = WakePauseAsync();
+
+        async Task WakePauseAsync()
+        {
+            var delay = due - DateTime.UtcNow;
+            // Round up so the timer cannot repeatedly wake before the deadline.
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(delay.TotalMilliseconds))));
+            try
+            {
+                using var gate = DiagTrace.Gate(_controlGate, "controlGate");
+                if (!_pauseWakeups.TryGetValue(key, out var next) || next != due) return;
+                _pauseWakeups.Remove(key);
+                if (Stopping || !_dbService.TryGetDb(out var current) || current != db || !AutomaticLaunchAllowed(db, id)) return;
+                var record = ReadScheduleRow(db, id);
+                if (record != null && ReadZpSpec(record)?.UsesFractionalPause == true)
+                    FireScheduleCore(db, record, id, DateTime.UtcNow);
+            }
+            catch (Exception ex) { _log?.Warn($"[{id}] schedule pause wakeup failed: {ex.Message}"); }
         }
     }
 
     private void FireScheduleCore(Db db, Dictionary<string, string> record, string id, DateTime now)
     {
         var maxThreads = ReadThreads(record);
-        var active     = CountActiveInstances(id);
+        var spec = ReadZpSpec(record);
+        var fractionalPause = spec?.UsesFractionalPause == true;
+        var active = CountActiveInstances(id, includeFinishing: fractionalPause);
+        if (fractionalPause && active > CountActiveInstances(id)) return;
 
-        var decision = Decide(record, now, active, maxThreads);
+        var decision = Decide(record, now, active, maxThreads, spec);
+        if (decision.RetryAfter is { } wait && wait < TimeSpan.FromMinutes(1))
+            QueuePauseWakeup(db, id, now + wait);
         if (!decision.Fire) return;
 
         var overlap = record.GetValueOrDefault("on_overlap", "skip");
@@ -253,15 +301,15 @@ public sealed partial class SchedulerService : IDisposable
 
     /// <summary>Ёмкость задачи в нитях. Пустое или битое значение — одна нить.</summary>
     private static int ReadThreads(Dictionary<string, string> record)
-        => int.TryParse(record.GetValueOrDefault("max_threads", "1"), out var mt) && mt > 0 ? mt : 1;
+        => record.GetValueOrDefault("executor") != "bas" && int.TryParse(record.GetValueOrDefault("max_threads", "1"), out var mt) && mt > 0 ? mt : 1;
 
     /// <summary>
     /// Занятые нити: живые инстансы плюс зарезервированные, но ещё не
     /// зарегистрированные слоты. Без резерва пачка запусков в одном тике увидела
     /// бы ёмкость свободной столько раз, сколько нитей запрашивает.
     /// </summary>
-    private int CountActiveInstances(string scheduleId)
-        => _running.Count(kv => kv.Key.StartsWith(scheduleId + ":") && !kv.Value.HasExited)
+    private int CountActiveInstances(string scheduleId, bool includeFinishing = false)
+        => _running.Count(kv => kv.Key.StartsWith(scheduleId + ":") && (includeFinishing || !kv.Value.HasExited))
          + _reserved.GetValueOrDefault(scheduleId, 0);
 
     private void RemoveInstancesFromRunning(string scheduleId)
@@ -386,19 +434,13 @@ public sealed partial class SchedulerService : IDisposable
         if (Stopping) return;
         DrainQueueFor(db, scheduleId);
 
-        var schedCols = RowColumns(db);
-        if (schedCols.Count == 0) return;
-
-        var schedRows = db.GetLines(string.Join(",", schedCols), Table, where: $"\"id\" = '{scheduleId}'");
-        if (schedRows.Count == 0) return;
-
-        var record = ParseRow(schedRows[0], schedCols);
-        if (record.GetValueOrDefault("enabled", "") != "true") return;
+        var record = ReadScheduleRow(db, scheduleId);
+        if (record?.GetValueOrDefault("enabled") != "true") return;
         if (CountActiveInstances(scheduleId) >= ReadThreads(record)) return;
 
         // Скрипт, падающий за миллисекунду, в режиме «Подряд» иначе крутился бы вхолостую.
         var since = DateTime.UtcNow - _lastLaunch.GetValueOrDefault(scheduleId, DateTime.MinValue);
-        if (since < RefillFloor)
+        if (since < RefillFloor && ReadZpSpec(record)?.UsesFractionalPause != true)
         {
             _ = Task.Delay(RefillFloor - since)
                     .ContinueWith(_ => { try { TopUp(db, scheduleId); } catch { } });
@@ -521,7 +563,7 @@ public sealed partial class SchedulerService : IDisposable
             return;
         }
 
-        if (executor != "cmd" && executor != "npm" && !File.Exists(scriptPath))
+        if (executor != "bas" && executor != "cmd" && executor != "npm" && !File.Exists(scriptPath))
         {
             var errMsg = $"[ERR] no script file found at {scriptPath}";
             _log.Error(errMsg);
@@ -556,6 +598,12 @@ public sealed partial class SchedulerService : IDisposable
                 ts    = DateTime.UtcNow.ToString("o"),
                 level = line.StartsWith("[ERR]") ? "ERROR" : "INFO",
             }), id);
+
+        if (executor == "bas")
+        {
+            await LaunchBas(db, id, name, scriptPath, payloadValues, firedAt, runId, queueUuid, threadSlot, timeoutSec, broadcast);
+            return;
+        }
 
         if (executor == "xml")
         {
@@ -654,8 +702,7 @@ public sealed partial class SchedulerService : IDisposable
                     {
                         rp.AddLine($"[ERR] таблица аккаунтов {accountTable} не найдена");
                         SseHub.BroadcastOutput(JsonSerializer.Serialize(new { done = true, run = runId }), id);
-                        _running.TryRemove(instanceKey, out _);
-                        UpdateStatus(db, id, "error", DateTime.UtcNow, "-1", rp.Snapshot(), runId);
+                CompleteInstance(db, id, instanceKey, "error", "-1", rp.Snapshot(), runId);
                         FinishQueueEntry(db, queueUuid, "error", runId);
                         return;
                     }
@@ -791,8 +838,7 @@ public sealed partial class SchedulerService : IDisposable
                 rp.Result = "ok";
                 accountStatus = "idle";
                 RunLogger(scheduleTag, runId)?.Info($"[{name}] xml done run={runId}, веток {res.BranchesRun}");
-                _running.TryRemove(instanceKey, out _);
-                UpdateStatus(db, id, CountActiveInstances(id) > 0 ? "running" : "idle", DateTime.UtcNow, "0", rp.Snapshot(), runId);
+                CompleteInstance(db, id, instanceKey, "idle", "0", rp.Snapshot(), runId);
                 FinishQueueEntry(db, queueUuid, "done", runId);
             }
             catch (Exception ex)
@@ -801,8 +847,7 @@ public sealed partial class SchedulerService : IDisposable
                 SseHub.BroadcastOutput(JsonSerializer.Serialize(new { done = true, run = runId }), id);
                 RunLogger(scheduleTag, runId)?.Error($"[{name}] xml failed: {ex.Message}");
                 rp.Result = ex.Message;
-                _running.TryRemove(instanceKey, out _);
-                UpdateStatus(db, id, CountActiveInstances(id) > 0 ? "running" : "error", DateTime.UtcNow, "-1", rp.Snapshot(), runId);
+                CompleteInstance(db, id, instanceKey, "error", "-1", rp.Snapshot(), runId);
                 FinishQueueEntry(db, queueUuid, "error", runId);
             }
             finally
@@ -901,28 +946,25 @@ public sealed partial class SchedulerService : IDisposable
 
             string output = rp2.Snapshot();
             _log?.Info($"[{name}] exit {process.ExitCode} run={runId}");
-            _running.TryRemove(instanceKey, out _);
-
             // Снятый по лимиту процесс — это провал прогона, а не его исход:
             // код возврата у убитого дерева случайный и мог бы совпасть с нулём.
             if (guard.Fired)
             {
                 _log?.Warn($"[{name}] timeout {timeoutSec}s run={runId}");
                 RunLogger(scheduleTag, runId)?.Error($"[{name}] timeout {timeoutSec}s run={runId}");
-                UpdateStatus(db, id, CountActiveInstances(id) > 0 ? "running" : "error", DateTime.UtcNow, "-1", output, runId);
+                CompleteInstance(db, id, instanceKey, "error", "-1", output, runId);
                 FinishQueueEntry(db, queueUuid, "error", runId);
             }
             else
             {
-                UpdateStatus(db, id, CountActiveInstances(id) > 0 ? "running" : "idle", DateTime.UtcNow, process.ExitCode.ToString(), output, runId);
+                CompleteInstance(db, id, instanceKey, "idle", process.ExitCode.ToString(), output, runId);
                 FinishQueueEntry(db, queueUuid, "done", runId);
             }
         }
         catch (Exception ex)
         {
             _log?.Error($"[{name}] launch failed: {ex.Message}");
-            _running.TryRemove(instanceKey, out _);
-            UpdateStatus(db, id, CountActiveInstances(id) > 0 ? "running" : "error", DateTime.UtcNow, "-1", ex.Message, runId);
+            CompleteInstance(db, id, instanceKey, "error", "-1", ex.Message, runId);
             FinishQueueEntry(db, queueUuid, "error", runId);
         }
         finally
@@ -992,6 +1034,13 @@ public sealed partial class SchedulerService : IDisposable
     private static string BuildScheduleTag(string name)
         => string.IsNullOrEmpty(name) ? "unknown" : name.Trim().Replace(" ", "_");
 
+    private void CompleteInstance(Db db, string id, string instanceKey, string status, string exitCode, string output, string runId)
+    {
+        using var gate = DiagTrace.Gate(_controlGate, "controlGate");
+        _running.TryRemove(instanceKey, out _);
+        UpdateStatus(db, id, CountActiveInstances(id) > 0 ? "running" : status, DateTime.UtcNow, exitCode, output, runId);
+    }
+
     private void UpdateStatus(Db db, string id, string status, DateTime lastRun, string exitCode, string output, string runId = "")
     {
         var safe = output
@@ -1024,7 +1073,7 @@ public sealed partial class SchedulerService : IDisposable
         string runIdSql = !string.IsNullOrEmpty(runId) ? $", last_run_id = '{runId}'" : "";
 
         db.Upd(
-            $"status = '{status}', last_run = '{lastRun:yyyy-MM-dd HH:mm:ss}', last_exit = '{exitCode}', last_output = '{safe}'{incrSql}{runIdSql}",
+            $"status = '{status}', last_run = '{lastRun:yyyy-MM-dd HH:mm:ss.fff}', last_exit = '{exitCode}', last_output = '{safe}'{incrSql}{runIdSql}",
             Table,
             where: $"\"id\" = '{id}'"
         );
@@ -1035,13 +1084,17 @@ public sealed partial class SchedulerService : IDisposable
     /// вручную, cron — выражение из колонки cron, zp — модель планировщика
     /// ZennoPoster из schedule_json.
     /// </summary>
-    private static ZpSchedule.Decision Decide(Dictionary<string, string> r, DateTime now, int active, int maxThreads)
+    private static ZpScheduleSpec? ReadZpSpec(Dictionary<string, string> record)
+        => record.GetValueOrDefault("schedule_mode") == "zp"
+            ? ZpSchedule.Parse(record.GetValueOrDefault("schedule_json", "")) : null;
+
+    private static ZpSchedule.Decision Decide(Dictionary<string, string> r, DateTime now, int active, int maxThreads, ZpScheduleSpec? spec)
         => IsHeld(r, now) ? ZpSchedule.Decision.No : r.GetValueOrDefault("schedule_mode", "off") switch
         {
             "cron" => CronFires(r.GetValueOrDefault("cron", ""), now)
                           ? new ZpSchedule.Decision(true, 1)
                           : ZpSchedule.Decision.No,
-            "zp"   => ZpSchedule.ShouldFire(ZpSchedule.Parse(r.GetValueOrDefault("schedule_json", "")),
+            "zp"   => ZpSchedule.ShouldFire(spec!,
                                             ReadState(r, active, maxThreads), now),
             _      => ZpSchedule.Decision.No,
         };
@@ -1549,8 +1602,9 @@ public sealed partial class SchedulerService : IDisposable
         }
 
 
+        public volatile int NativePid = -1;
         public int Pid =>
-            _process == null ? -1 : (_process.HasExited ? -1 : _process.Id);
+            _process == null ? NativePid : (_process.HasExited ? -1 : _process.Id);
 
         public long UptimeSec => (long)(DateTime.UtcNow - StartedAt).TotalSeconds;
 

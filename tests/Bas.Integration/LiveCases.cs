@@ -21,7 +21,10 @@ static class LiveCases
         File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "smoke.xml"), source);
         var original = File.ReadAllBytes(source);
         var storage = new BridgeStore(Path.Combine(root, "state"));
-        await using var service = new BasControlService(storage, () => new BasControlClient(Path.Combine(root, "execution"), engine));
+        var basRoot = Path.Combine(storage.Root, "bas");
+        var shared = Path.Combine(basRoot, "_engines", "engine", "31.1.0");
+        BasEngineFiles.Prepare(Path.GetDirectoryName(engine)!, shared, CancellationToken.None);
+        await using var service = new BasControlService(storage);
         var project = service.Save(new BasProjectEdit { Name = "Local XML live", ProjectPath = source });
         service.Run(project.Id, 1);
         long cursor = 0;
@@ -34,6 +37,10 @@ static class LiveCases
             {
                 if (run.Result?.GetProperty("successes").GetInt32() != 1 || !original.SequenceEqual(File.ReadAllBytes(source)))
                     throw new Exception("Live XML result or source preservation failed");
+                if (Directory.Exists(Path.Combine(basRoot, project.Id, "engine"))
+                    || !Directory.Exists(run.Result.Value.GetProperty("logsDirectory").GetString())
+                    || !File.Exists(Path.Combine(shared, "FastExecuteScript.exe")))
+                    throw new Exception("A successful BAS launch did not clean up its private engine or preserve output");
                 Console.WriteLine("PASS real BAS 31.1.0 local XML execution without compilation/publication; native Success(1) report, source unchanged");
                 var xml = System.Xml.Linq.XDocument.Load(source);
                 xml.Root!.SetElementValue("EngineVersion", "31.0.0"); xml.Save(source);
@@ -43,7 +50,7 @@ static class LiveCases
                 Console.WriteLine("PASS source engine-version drift requires runtime release");
                 await SelectLiveCases.Run(root, engine);
                 await ContextLiveCases.Run(root, engine);
-                await BrowserLiveCases.Run(root, engine);
+                await BrowserLiveCases.Run(root, basRoot);
                 await NoReport(root, engine);
                 return;
             }

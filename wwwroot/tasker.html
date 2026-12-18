@@ -16,7 +16,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.17/mode/python/python.min.js"></script>
 
     <title>Cronopus | Tasker</title>
-    <link rel="stylesheet" href="/css/tasker.css?v=20261201-server-tree-header">
+    <link rel="stylesheet" href="/css/tasker.css?v=20261218-icons">
     <link rel="stylesheet" href="/css/overview.css">
     <link rel="stylesheet" href="/css/tasker-overview.css?v=20261026">
     <link rel="stylesheet" href="/css/action-icons.css">
@@ -113,6 +113,24 @@
 </div>
 
 <!-- Payload detail tab -->
+<template id="basPayloadTemplate">
+    <section id="basPayload" class="payload-editor">
+        <div class="resource-heading">
+            <button type="button" class="btn sm" id="loadResources">From XML</button>
+            <label id="advancedResourcesLabel" hidden><input id="advancedResources" type="checkbox"> Advanced</label>
+            <span id="resourceStatus" role="status"></span>
+        </div>
+        <div class="pm-body">
+            <div id="resourceFields"></div>
+            <details id="resourceJson"><summary>JSON overrides</summary>
+                <textarea class="form-input" id="basValues" rows="7" aria-label="JSON overrides"></textarea>
+            </details>
+        </div>
+        <div class="pm-footer"><span class="pm-footer-gap"></span>
+            <button class="btn primary" id="saveBas" disabled>Save</button>
+        </div>
+    </section>
+</template>
 <template id="payloadTemplate">
     <div class="payload-editor" id="payloadEditor">
         <div class="payload-columns">
@@ -166,6 +184,8 @@
 <script src="/js/tasker-upload.js"></script>
 <script src="/js/tasker-remote-output.js?v=20261201-buffered-output"></script>
 <script src="/js/tasker-overview.js?v=20261026"></script>
-<script src="/js/tasker.js?v=20261201-server-tree-header"></script>
+<script src="/js/bas-resources.js"></script>
+<script src="/js/tasker-bas.js"></script>
+<script src="/js/tasker.js?v=20261218-icons"></script>
 </body>
 </html>

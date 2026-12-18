@@ -7,6 +7,7 @@ public sealed class McpConnection(McpOptions options) : IDisposable
 {
     private readonly HttpClient _http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
         { Timeout = Timeout.InfiniteTimeSpan };
+    internal async Task<Uri> DashboardOrigin(CancellationToken ct) => (await Resolve(ct)).Url;
     public async Task<object?> Status(CancellationToken ct)
     {
         var (_, _, status) = await Resolve(ct);
