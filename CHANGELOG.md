@@ -4,6 +4,14 @@
 
 - Tasker: toggle the server tree from the toolbar. Clear the task selection to see task counts, CPU and memory usage for each machine below the summary cards.
 
+## 1.3.1.2
+
+- Windows: the dashboard window now opens when Cronopus is started from another working folder. Previously the window stayed blank with **Unable to find the specified file**.
+
+## 1.3.1.1
+
+- BAS (Beta): a series now runs the requested number of **Executions** for projects with **OnApplicationStart**. Previously the startup pass used up one execution.
+
 ## 1.3.1.0
 
 - Tasker: move BrowserAutomationStudio XML projects into Tasker as the **bas** executor. Existing BAS projects are imported with scheduling disabled. Edit resources in **Payload**, run projects locally or on saved Windows nodes, and follow native logs and reports in **Output**.

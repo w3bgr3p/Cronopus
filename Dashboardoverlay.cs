@@ -331,7 +331,6 @@ public class DashboardOverlay : Form
         bx -= AddBarBtn(dragBar, bx, "─",  Color.FromArgb(200, 200, 200), () => WindowState = FormWindowState.Minimized);
         bx -= AddBarBtn(dragBar, bx, "📌", Color.FromArgb(255, 200, 80),  ToggleTopmost);
 
-        _fonts.AddFontFile(@"wwwroot\static\fonts\Maxellight.ttf");
         var family = _fonts.Families.First(f => f.Name.Contains("Maxel"));
 
         var title = new Label

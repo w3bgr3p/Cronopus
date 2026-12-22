@@ -8,7 +8,9 @@ static class TaskerCases
         var folder = Path.Combine(root, "tasker");
         var store = new BridgeStore(Path.Combine(folder, "bridge"));
         var source = Path.Combine(folder, "smoke.xml");
-        var original = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "mixed-results.xml"));
+        // Scripts with OnApplicationStart get an extra startup pass from BAS; it must not use up a Tasker execution.
+        var original = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "mixed-results.xml"))
+            .Replace("function(){", "function(){\nfunction OnApplicationStart(){}\n_call(_on_start, null)!");
         File.WriteAllText(source, original);
         var shared = Path.Combine(store.Root, "bas", "_engines", "engine", "31.1.0");
         BasEngineFiles.Prepare(Path.GetDirectoryName(engine)!, shared, CancellationToken.None);
