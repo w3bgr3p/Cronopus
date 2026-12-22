@@ -83,6 +83,13 @@
         }
         return Array.from(state.items.values());
     }
+    async function nodeResources(id) {
+        var response = id
+            ? await nativeFetch('/bridge-local/'+encodeURIComponent(id)+'/api/tasker/resources', {headers:{'X-Bridge-Local':'1'}})
+            : await nativeFetch('/tasker/resources');
+        if (!response.ok) throw new Error('HTTP '+response.status);
+        return response.json();
+    }
     async function listTasks(nodeId){
         if(!nodeId){
             var response=await nativeFetch('/tasker/list');
@@ -218,6 +225,6 @@
     });
     root.TaskerBridge={fetch:remoteFetch,remote:function(){return !!current();},context:transport.context,isCurrent:transport.isCurrent,
         detail:detail,api:api,connection:function(){return connections.find(function(c){return c.id===current();});},status:status,recoverPending:recoverPending,
-        connections:function(){return connections.slice();},listTasks:listTasks,switchNode:switchNode,connectNode:connectNode,
+        connections:function(){return connections.slice();},listTasks:listTasks,nodeResources:nodeResources,switchNode:switchNode,connectNode:connectNode,
         lastSelected:function(id){var key='bridge-selected:'+current();if(id!==undefined)localStorage.setItem(key,id);return localStorage.getItem(key);}};
 })(typeof window!=='undefined'?window:globalThis);

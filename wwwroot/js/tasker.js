@@ -189,19 +189,23 @@ async function loadList(restoreSelection) {
 }
 
 function updateHeaderStats() {
-    var total   = schedules.length;
-    var running = schedules.filter(function(s) { return s.status === 'running'; }).length;
-    var errors  = schedules.filter(function(s) { return getTaskStatus(s) === 'fail'; }).length;
+    document.getElementById('headerStats').innerHTML = machineStatsHtml(schedules, _resources);
+    renderMachineStats();
+}
+
+function machineStatsHtml(items, res) {
+    var total   = items.length;
+    var running = items.filter(function(s) { return s.status === 'running'; }).length;
+    var errors  = items.filter(function(s) { return getTaskStatus(s) === 'fail'; }).length;
     // Не «сколько задач включено», а «сколько работает по расписанию»:
     // у задачи без расписания включённости нет.
-    var enabled = schedules.filter(function(s) {
+    var enabled = items.filter(function(s) {
         return (s.schedule_mode || 'off') !== 'off' && s.enabled !== 'false';
     }).length;
-    var res = _resources;
     var machine = res && res.Machine;
     var machineCpu = machine && Number.isFinite(machine.CpuPct) && machine.CpuPct >= 0 ? machine.CpuPct.toFixed(1) + '%' : '—';
     var machineRam = machine && machine.TotalMemoryMB > 0 ? fmtMB(machine.MemoryMB) + ' / ' + fmtMB(machine.TotalMemoryMB) : '—';
-    document.getElementById('headerStats').innerHTML =
+    return (
         '<div class="stat-item">Tasks: <span class="stat-val">' + total + '</span></div>' +
         '<div class="stat-item">Running: <span class="stat-val stat-running">' + running + '</span></div>' +
         '<div class="stat-item">Scheduled: <span class="stat-val">' + enabled + '</span></div>' +
@@ -209,11 +213,11 @@ function updateHeaderStats() {
         '<div class="stat-item" title="Total usage of the selected machine: all processes and the operating system. CPU is averaged between resource samples; — means unavailable or warming up.">Machine CPU: <span class="stat-val' + (machine && machine.CpuPct >= 90 ? ' stat-error' : '') + '">' + machineCpu + '</span> RAM: <span class="stat-val">' + machineRam + '</span></div>' +
         (res && res.Instances > 0
             ? '<div class="stat-item" title="Memory of all running task processes (with child processes), without Cronopus itself ('
-                + fmtMB(res.MasterMB) + ')' + (res.InProcessRuns ? '; ' + res.InProcessRuns + ' in-process run(s) not counted' : '') + '">'
+                + fmtMB(res.MasterMB) + ')' + (res.InProcessRuns ? '; ' + Number(res.InProcessRuns) + ' in-process run(s) not counted' : '') + '">'
                 + 'Tasker RAM: <span class="stat-val">' + fmtMB(res.MemoryMB) + '</span>'
-                + (res.CpuPct >= 0 ? ' CPU: <span class="stat-val">' + res.CpuPct.toFixed(1) + '%</span>' : '')
-                + ' <span style="opacity:.6">' + res.Instances + ' inst · ' + res.Processes + ' proc</span></div>'
-            : '');
+                + (Number.isFinite(res.CpuPct) && res.CpuPct >= 0 ? ' CPU: <span class="stat-val">' + res.CpuPct.toFixed(1) + '%</span>' : '')
+                + ' <span style="opacity:.6">' + Number(res.Instances) + ' inst · ' + Number(res.Processes) + ' proc</span></div>'
+            : ''));
 }
 
 // ── Resource usage ────────────────────────────────────────────────────────────
@@ -307,6 +311,36 @@ function taskerServers() {
     }));
 }
 
+function renderMachineStats() {
+    var panel = document.getElementById('machineStats');
+    if (!panel) return;
+    panel.innerHTML = showServerTree ? taskerServers().map(function(server) {
+        var state = serverSnapshots.get(server.id);
+        var active = server.id === (window.TaskerBridge.context().nodeId || '');
+        var stats = !state ? 'Loading...' : state.error ? '<span class="stat-error">Offline</span>'
+            : !state.items ? 'Loading...' : machineStatsHtml(state.items, active ? _resources : state.resources);
+        return '<div class="machine-row"><strong>' + escHtml(server.name)
+            + '</strong><div class="header-stats">' + stats + '</div></div>';
+    }).join('') : '';
+}
+
+function refreshMachineStats() {
+    if (!showServerTree || document.hidden || !document.getElementById('machineStats')) return;
+    taskerServers().forEach(async function(server) {
+        var state = serverSnapshots.get(server.id);
+        if (!state || state.reading || state.error || server.id === (window.TaskerBridge.context().nodeId || '')) return;
+        state.reading = true;
+        try {
+            state.resources = await window.TaskerBridge.nodeResources(server.id);
+        } catch {
+            state.resources = null;
+        } finally {
+            state.reading = false;
+            if (serverSnapshots.get(server.id) === state) renderMachineStats();
+        }
+    });
+}
+
 function refreshServerTree() {
     if (!showServerTree) return;
     taskerServers().forEach(async function(server) {
@@ -329,7 +363,7 @@ function refreshServerTree() {
             state.error = error;
         } finally {
             state.pending = false;
-            if (changed && showServerTree && serverSnapshots.get(server.id) === state) renderList();
+            if (changed && showServerTree && serverSnapshots.get(server.id) === state) { renderList(); renderMachineStats(); }
         }
     });
 }
@@ -337,10 +371,54 @@ function refreshServerTree() {
 window.addEventListener('bridge-connections-changed', function() {
     if (!showServerTree) return;
     refreshServerTree();
+    refreshMachineStats();
+    renderMachineStats();
     renderList();
 });
 
+var treeVersion = 0;
+var savingTree = false;
+async function toggleServerTree(button) {
+    button.disabled = true;
+    var next = !showServerTree;
+    savingTree = true;
+    treeVersion++;
+    try {
+        var response = await fetch('/config/ui', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ taskerShowServerTree: next })
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        applyGrouping(taskGroupDepth, next);
+    } catch (e) {
+        Dialog.error('Cannot change tree view: ' + e.message);
+    } finally {
+        savingTree = false;
+        button.disabled = false;
+    }
+}
+
+function applyGrouping(depth, nextTree) {
+    if (depth === taskGroupDepth && nextTree === showServerTree) return;
+    taskGroupDepth = depth;
+    collapsedGroups.clear();
+    initializedServerGroups.clear();
+    _groupsInitialized = false;
+    if (nextTree !== showServerTree) {
+        showServerTree = nextTree;
+        document.getElementById('serverTreeToggle').setAttribute('aria-pressed', String(nextTree));
+        document.body.classList.toggle('tasker-server-tree', showServerTree);
+    }
+    if (showServerTree) refreshServerTree();
+    else serverSnapshots.clear();
+    renderList();
+    renderMachineStats();
+    refreshMachineStats();
+}
+
 async function loadTaskerGrouping() {
+    var version = treeVersion;
+    if (savingTree) return;
     try {
         var res = await fetch('/config/ui');
         if (!res.ok) return;
@@ -348,18 +426,7 @@ async function loadTaskerGrouping() {
         var depth = state.taskerGroupDepth;
         if (!Number.isSafeInteger(depth) || depth < 0) depth = 1;
         var nextTree = state.taskerShowServerTree === true && !!window.TaskerBridge;
-        if (depth === taskGroupDepth && nextTree === showServerTree) return;
-        taskGroupDepth = depth;
-        collapsedGroups.clear();
-        initializedServerGroups.clear();
-        _groupsInitialized = false;
-        if (nextTree !== showServerTree) {
-            showServerTree = nextTree;
-            document.body.classList.toggle('tasker-server-tree', showServerTree);
-        }
-        if (showServerTree) refreshServerTree();
-        else serverSnapshots.clear();
-        renderList();
+        if (version === treeVersion) applyGrouping(depth, nextTree);
     } catch (e) { console.warn('Tasker interface settings:', e); }
 }
 
@@ -759,9 +826,12 @@ function renderGlobalStats() {
     body.innerHTML =
         '<div class="ov-wrap">'
         + statTiles
+        + '<section id="machineStats" aria-label="Machine status"></section>'
         + '<section id="taskOverview" aria-label="Task overview">' + renderTaskOverview() + '</section>'
         + '<div class="ov-links">' + links + '</div>'
         + '</div>';
+    renderMachineStats();
+    refreshMachineStats();
     body.scrollTop = prevScroll;
 }
 
@@ -3471,6 +3541,7 @@ setInterval(function() {
 }, 3000);
 if (document.getElementById?.('headerStats')) loadResources();
 setInterval(loadResources, 5000);
+setInterval(refreshMachineStats, 5000);
 
 window.addEventListener('resize', function() {
     var topPanel = document.getElementById('detailPanel');

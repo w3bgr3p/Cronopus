@@ -420,11 +420,6 @@
                         <input id="uiTaskerGroupDepth" type="number" min="0" step="1" value="1"
                                onchange="saveTaskerGroupDepth(this)">
                     </div>
-                    <label class="ui-setting-checkbox" for="uiTaskerServerTree"
-                           onclick="if (event.target !== this.control) { event.preventDefault(); this.control.click(); }">
-                        <input id="uiTaskerServerTree" type="checkbox" onchange="saveTaskerServerTree(this)">
-                        <span>Show servers in task tree</span>
-                    </label>
                 </div>
                 <p>Levels from dots in task names. 0: flat list; 1: Project; 2: Project → Accounts. Saved automatically.</p>
             </div>
@@ -522,6 +517,6 @@
 <script src="/js/bridge-connection-code.js?v=1"></script>
 <script src="/js/bridge-config.js?v=20261015-key-cleanup"></script>
 <script src="/js/about-updates.js"></script>
-<script src="/js/config.js?v=20261201-server-tree"></script>
+<script src="/js/config.js?v=20261222-tree"></script>
 </body>
 </html>

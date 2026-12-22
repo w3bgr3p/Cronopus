@@ -414,3 +414,10 @@ body[data-remote="true"] [onclick="clearOutputBottom()"] { display:none; }
     padding: var(--sp-6); background: var(--bg); color: var(--text); border: 1px solid var(--border);
 }
 #basPayload .resource-footer button { background: transparent; border: 0; color: var(--accent); cursor: pointer; }
+
+#serverTreeToggle { display:flex; align-items:center; padding:var(--sp-2) var(--sp-6); }
+#serverTreeToggle[aria-pressed="true"] { background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
+#machineStats { max-height:30vh; overflow:auto; flex:none; }
+#machineStats:empty { display:none; }
+.machine-row { display:flex; align-items:baseline; gap:var(--sp-12); padding:var(--sp-6) var(--sp-10); border-bottom:1px solid var(--border); background:var(--bg1); }
+.machine-row strong { flex:0 0 15%; overflow-wrap:anywhere; color:var(--text); font-size:var(--fs-11); }

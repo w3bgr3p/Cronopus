@@ -16,7 +16,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.17/mode/python/python.min.js"></script>
 
     <title>Cronopus | Tasker</title>
-    <link rel="stylesheet" href="/css/tasker.css?v=20261218-icons">
+    <link rel="stylesheet" href="/css/tasker.css?v=20261222-tree">
     <link rel="stylesheet" href="/css/overview.css">
     <link rel="stylesheet" href="/css/tasker-overview.css?v=20261026">
     <link rel="stylesheet" href="/css/action-icons.css">
@@ -24,6 +24,9 @@
 <body>
 <div id="app">
     <div class="main-header">
+        <button type="button" id="serverTreeToggle" class="btn sm" aria-pressed="false" aria-label="Show servers in task tree" title="Show as 3" onclick="toggleServerTree(this)">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 1h4v4H2zM4 5v8h5M4 8h5M9 6h5v4H9zM9 12h5v3H9z"/></svg>
+        </button>
         <select id="bridgeNode" aria-label="Tasker node"><option value="">Local</option><option value="__new__">+ New connection…</option></select>
         <button type="button" class="btn sm tasker-tree-connect" onclick="TaskerBridge.connectNode()">+ New connection…</button>
         <span id="bridgeStatus" role="status">Local</span>
@@ -178,7 +181,7 @@
 <script src="/js/logline.js?v=1"></script>
 <script src="/js/bridge-connection-code.js?v=1"></script>
 <script src="/js/tasker-connection.js?v=20261015-code"></script>
-<script src="/js/tasker-transport.js?v=20261201-server-tree"></script>
+<script src="/js/tasker-transport.js?v=20261222-tree"></script>
 <script src="/js/tasker-file-editor.js"></script>
 <script src="/js/tasker-files.js?v=20261026-server-tools"></script>
 <script src="/js/tasker-upload.js"></script>
@@ -186,6 +189,6 @@
 <script src="/js/tasker-overview.js?v=20261026"></script>
 <script src="/js/bas-resources.js"></script>
 <script src="/js/tasker-bas.js"></script>
-<script src="/js/tasker.js?v=20261218-icons"></script>
+<script src="/js/tasker.js?v=20261222-tree"></script>
 </body>
 </html>

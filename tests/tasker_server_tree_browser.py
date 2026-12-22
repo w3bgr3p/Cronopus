@@ -16,26 +16,6 @@ actions = []
 updates = {}
 
 
-def check_setting_layout(page, setting):
-    for theme in ("hyper", "graphite", "graphite-light"):
-        page.evaluate("theme => { document.documentElement.dataset.theme = theme; }", theme)
-        for width in (1691, 520):
-            page.set_viewport_size({"width": width, "height": 640})
-            checkbox_width, gap, depth_gap, depth_offset = setting.evaluate("""input => {
-                const label = input.parentElement;
-                const textNode = label.querySelector('span');
-                const range = document.createRange();
-                range.selectNodeContents(textNode);
-                const box = input.getBoundingClientRect();
-                const depth = document.getElementById('uiTaskerGroupDepth').getBoundingClientRect();
-                return [box.width, range.getBoundingClientRect().left - box.right,
-                        box.left - depth.right, (box.top + box.bottom - depth.top - depth.bottom) / 2];
-            }""")
-            assert 10 <= checkbox_width <= 24 and 4 <= gap <= 16, (theme, width, checkbox_width, gap)
-            assert 8 <= depth_gap <= 28 and abs(depth_offset) <= 3, (theme, width, depth_gap, depth_offset)
-    page.set_viewport_size({"width": 1280, "height": 720})
-
-
 def respond(route):
     request = route.request
     path = urlsplit(request.url).path
@@ -45,6 +25,9 @@ def respond(route):
         return route.fulfill(json=settings)
     if path == "/bridge-local/connections":
         return route.fulfill(json=connections)
+    if path.endswith("/tasker/resources") and "offline" not in path:
+        cpu = 22 if "alpha" in path else 33 if "beta" in path else 11
+        return route.fulfill(json={"Machine": {"CpuPct": cpu, "MemoryMB": 512, "TotalMemoryMB": 2048}})
     if path == "/tasker/list":
         return route.fulfill(json=[tasks[""]])
     if path.startswith("/bridge-local/"):
@@ -74,25 +57,36 @@ with sync_playwright() as playwright:
     page = browser.new_page()
     page.route("**/*", respond)
     base = live_base or "http://localhost"
-    page.goto(base + "/config.html")
-    page.get_by_role("button", name="Interface", exact=True).click()
-    setting = page.get_by_role("checkbox", name="Show servers in task tree")
-    expect(setting).not_to_be_checked()
-    check_setting_layout(page, setting)
-    with page.expect_response(lambda response: response.url.endswith("/config/ui") and response.request.method == "POST", timeout=7000):
-        page.get_by_text("Show servers in task tree", exact=True).click()
-    assert settings["taskerShowServerTree"] is True
-
     page.goto(base + "/tasker.html")
+    setting = page.locator("#serverTreeToggle")
+    expect(setting).to_have_attribute("title", "Show as 3")
+    expect(setting).to_have_attribute("aria-pressed", "false")
+    setting.click()
+    expect(setting).to_have_attribute("aria-pressed", "true")
+    assert settings["taskerShowServerTree"] is True
+    page.reload()
+    expect(setting).to_have_attribute("aria-pressed", "true")
+    rows = page.locator("#machineStats .machine-row")
+    expect(rows).to_have_count(5)
+    expect(rows.nth(0)).to_contain_text("11.0%")
+    expect(rows.nth(1)).to_contain_text("22.0%")
+    expect(rows.nth(2)).to_contain_text("33.0%")
+    expect(rows.last).to_contain_text("Offline")
     tree = page.locator("#listScroll")
     for name in ("Local job", "Alpha job", "Beta job", "Offline host"):
         expect(tree.get_by_text(name, exact=True)).to_be_visible()
     expect(tree.get_by_text("Offline", exact=True)).to_be_visible()
     expect(page.locator("#bridgeNode")).to_be_hidden()
-    for theme in ("graphite", "graphite-light"):
+    for theme in ("hyper", "graphite", "graphite-light"):
         page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+        assert rows.first.evaluate("el => el.scrollWidth === el.clientWidth")
         assert tree.locator(".tasker-server").first.evaluate("el => el.scrollWidth === el.clientWidth")
 
+    setting.click()
+    expect(rows).to_have_count(0)
+    expect(page.locator("#bridgeNode")).to_be_visible()
+    setting.click()
+    expect(rows).to_have_count(5)
     tree.get_by_text("Alpha job", exact=True).click()
     expect(page.locator("#detailTitle")).to_have_text("Alpha job")
     tree.get_by_text("Beta job", exact=True).click()
@@ -142,13 +136,9 @@ with sync_playwright() as playwright:
     expect(tree.get_by_text("Alpha job", exact=True)).to_be_visible()
     expect(tree.get_by_text("Local job", exact=True)).to_be_visible()
 
-    page.goto(base + "/config.html")
-    page.get_by_role("button", name="Interface", exact=True).click()
-    expect(setting).to_be_checked()
-    with page.expect_response(lambda response: response.url.endswith("/config/ui") and response.request.method == "POST"):
-        setting.uncheck()
+    setting.click()
+    expect(setting).to_have_attribute("aria-pressed", "false")
     assert settings["taskerShowServerTree"] is False
-    page.goto(base + "/tasker.html")
     expect(page.locator("#bridgeNode")).to_be_visible()
     expect(tree.get_by_text("Beta job", exact=True)).to_have_count(0)
     print("Tasker server tree, setting, isolation, collapse, search and dropdown passed in Edge.")
