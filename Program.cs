@@ -120,6 +120,9 @@ try
     using var mcpRuntime = new Cronopus.Mcp.McpRuntime(dashboardService.Port, dbConnectionService, taskerService, schedulerService);
     dashboardService.RegisterHandler(mcpRuntime);
     var bridgeStore = new BridgeStore();
+    await using var history = new ResourceHistory(dbConnectionService, bridgeStore, schedulerService,
+        message => _log.Warn(message, show: true));
+    dashboardService.RegisterHandler(history);
     var bridgeHost = new BridgeHost(bridgeStore, taskerService, schedulerService);
     await using var basControl = bridgeHost.Bas;
     schedulerService.ConfigureBas(bridgeStore, basControl);
@@ -136,6 +139,7 @@ try
     appUpdates.Start();
     mcpRuntime.Publish();
     schedulerService.Init();
+    await history.Start();
     if (bridgeStore.State.Settings.Enabled)
     { try { await bridgeHost.StartAsync(CancellationToken.None); } catch (Exception ex) { Console.WriteLine("Remote Tasker failed: " + ex.Message); } }
 
@@ -175,6 +179,7 @@ try
     });
 
     await exitTcs.Task;
+    await history.DisposeAsync();
     schedulerService.Dispose();
     await bridgeHost.StopAsync(CancellationToken.None);
     watchdogService.Dispose();

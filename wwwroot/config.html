@@ -261,6 +261,18 @@
         </section>
 
         <section class="cfg-sec" data-sec="services" hidden>
+    <form class="card" id="historyForm">
+        <div class="card-hdr"><h2>Resource history</h2></div>
+        <div class="field-group"><div class="field-row">
+            <div class="field"><label><input type="checkbox" id="historyEnabled"> Collect local and saved nodes</label></div>
+            <div class="field"><label for="historyInterval">Interval (seconds)</label>
+                <input id="historyInterval" type="number" required min="1" max="86400"></div>
+            <div class="field"><label for="historyRetention">Retention (hours, 0 stops collection)</label>
+                <input id="historyRetention" type="number" required min="0" max="87600"></div>
+        </div></div>
+        <button type="submit" class="btn primary" data-icon="save" disabled>Save resource history</button>
+        <span role="status" id="historyStatus"></span>
+    </form>
     <div class="card">
         <div class="card-hdr">
             <span class="icon">🛡</span>
@@ -517,6 +529,6 @@
 <script src="/js/bridge-connection-code.js?v=1"></script>
 <script src="/js/bridge-config.js?v=20261015-key-cleanup"></script>
 <script src="/js/about-updates.js"></script>
-<script src="/js/config.js?v=20261222-tree"></script>
+<script src="/js/config.js?v=20261223-history"></script>
 </body>
 </html>

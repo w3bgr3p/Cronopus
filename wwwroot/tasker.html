@@ -16,9 +16,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.17/mode/python/python.min.js"></script>
 
     <title>Cronopus | Tasker</title>
-    <link rel="stylesheet" href="/css/tasker.css?v=20261222-tree">
+    <link rel="stylesheet" href="/css/tasker.css?v=20261224-autosave">
     <link rel="stylesheet" href="/css/overview.css">
-    <link rel="stylesheet" href="/css/tasker-overview.css?v=20261026">
+    <link rel="stylesheet" href="/css/tasker-overview.css?v=20261223-history">
     <link rel="stylesheet" href="/css/action-icons.css">
 </head>
 <body>
@@ -43,8 +43,11 @@
     <div class="content">
         <div class="tasks-panel" id="tasksPanel">
             <div class="panel-header">
-                <span class="panel-title">Tasks</span>
-                <span class="count-badge" id="listCount">0</span>
+                <button type="button" class="tasks-overview-button" onclick="deselect()"
+                        title="Clear selection and show task overview" aria-controls="detailBody">
+                    <span class="panel-title">Tasks</span>
+                    <span class="count-badge" id="listCount">0</span>
+                </button>
                 <div style="margin-left:auto;display:flex;gap:5px;">
                     <input type="text" id="searchInput" placeholder="Search..." oninput="filterList()"
                            style="background:var(--bg);border:1px solid var(--border);border-radius:3px;padding:2px 7px;color:var(--text);font-size:10px;width:100px;">
@@ -67,7 +70,6 @@
                         <div class="dtab active" data-tab="execution" onclick="switchTab('execution')">Execution</div>
                         <div class="dtab"        data-tab="settings"  onclick="switchTab('settings')">Settings</div>
                         <div class="dtab"        data-tab="payload"   onclick="switchTab('payload')">Payload</div>
-                        <div class="dtab"        data-tab="schedule"  onclick="switchTab('schedule')">Schedule</div>
                         <div class="dtab"        data-tab="traffic"   onclick="switchTab('traffic')" style="display:none">Traffic</div>
                     </div>
                 </div>
@@ -130,7 +132,7 @@
             </details>
         </div>
         <div class="pm-footer"><span class="pm-footer-gap"></span>
-            <button class="btn primary" id="saveBas" disabled>Save</button>
+            <span role="status" data-save-state></span>
         </div>
     </section>
 </template>
@@ -157,8 +159,7 @@
             <button class="btn sm" onclick="exportPayload()">📤 Export</button>
             <button class="btn sm danger" onclick="clearPayload()">🗑 Clear</button>
             <span class="pm-footer-gap"></span>
-            <button class="btn" onclick="resetPayloadEditor();renderPayloadTab(taskDraft || schedules.find(function(s){return s.id===selectedId;}))">Cancel</button>
-            <button class="btn primary" onclick="savePayload()">Save</button>
+            <span role="status" data-save-state></span>
         </div>
     </div>
 </template>
@@ -181,14 +182,15 @@
 <script src="/js/logline.js?v=1"></script>
 <script src="/js/bridge-connection-code.js?v=1"></script>
 <script src="/js/tasker-connection.js?v=20261015-code"></script>
-<script src="/js/tasker-transport.js?v=20261222-tree"></script>
+<script src="/js/tasker-transport.js?v=20261224-blur"></script>
 <script src="/js/tasker-file-editor.js"></script>
 <script src="/js/tasker-files.js?v=20261026-server-tools"></script>
 <script src="/js/tasker-upload.js"></script>
 <script src="/js/tasker-remote-output.js?v=20261201-buffered-output"></script>
-<script src="/js/tasker-overview.js?v=20261026"></script>
+<script src="/js/tasker-overview.js?v=20261223-nodes"></script>
 <script src="/js/bas-resources.js"></script>
-<script src="/js/tasker-bas.js"></script>
-<script src="/js/tasker.js?v=20261222-tree"></script>
+<script src="/js/tasker-bas.js?v=20261224-blur"></script>
+<script src="/js/tasker-history.js?v=20261223-nodes"></script>
+<script src="/js/tasker.js?v=20261224-blur"></script>
 </body>
 </html>

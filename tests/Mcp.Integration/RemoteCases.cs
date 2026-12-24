@@ -5,7 +5,7 @@ using Cronopus;
 internal static class RemoteCases
 {
     public static async Task Run(McpClient client, BridgeStore store, BridgeHost host, DbConnectionService database,
-        Func<McpClient, string, object?, string?, Task<JsonElement>> invoke)
+        ResourceHistory history, Func<McpClient, string, object?, string?, Task<JsonElement>> invoke)
     {
         Task<JsonElement> Call(string name, object? args = null, string? error = null) => invoke(client, name, args, error);
         store.State.Settings.BindAddress = "127.0.0.1";
@@ -22,6 +22,18 @@ internal static class RemoteCases
         var nodes = await Call("list_nodes");
         if (nodes.GetRawText().Contains(key.Secret)) throw new Exception("Remote credential leaked");
         var node = remote.Id;
+        await history.Configure(new(true,20,48));
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+        {
+            JsonElement rows;
+            do {
+                await Task.Delay(200,timeout.Token);
+                rows = (await Call("get_resource_history",new { node })).GetProperty("rows");
+            } while (rows.GetArrayLength()==0);
+            await history.Configure(new(false,20,48));
+            if (!rows[0].GetProperty("ok").GetBoolean()) throw new Exception(rows.ToString());
+            Console.WriteLine("PASS resource history over certificate-pinned HTTPS and stdio MCP");
+        }
         var hashRoot = Path.Combine(store.Root, "hashes");
         Directory.CreateDirectory(hashRoot);
         await File.WriteAllTextAsync(Path.Combine(hashRoot, "reference.txt"), "remote bytes");

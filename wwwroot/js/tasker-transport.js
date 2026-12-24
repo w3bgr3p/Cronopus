@@ -154,6 +154,11 @@
         id=id||null;
         if(id===current())return true;
         if(confirmingSwitch)return false;
+        if (typeof root.saveDetailChanges === 'function') {
+            const editor = document.querySelector('#detailBody :is(#inlineSchedule,#settingsForm,#payloadEditor,#basPayload)');
+            const saving = root.saveDetailChanges(editor);
+            if (saving && !(await saving)) { selector.value=current()||''; return false; }
+        }
         if(root.formDirty){
             confirmingSwitch=true;
             try{

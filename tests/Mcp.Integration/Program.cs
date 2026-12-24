@@ -19,9 +19,12 @@ using var scheduler = new SchedulerService(dbs);
 var tasker = new TaskerService(dbs, scheduler, root);
 var bridgeStore = new BridgeStore(Path.Combine(root, "bridge"));
 var bridgeHost = new BridgeHost(bridgeStore, tasker, scheduler);
+await HistoryCases.Run(root,dbs,scheduler);
+await using var history = new ResourceHistory(dbs,bridgeStore,scheduler,Console.WriteLine,Path.Combine(root,"history.json"));
 var dashboard = new EmbeddedServer(new LogsConfig { DashboardPort = "39471", LogsFolder = root, ReportsFolder = root }, dbs);
 using var runtime = new McpRuntime(dashboard.Port, dbs, tasker, scheduler, manifest);
 dashboard.RegisterHandler(runtime);
+dashboard.RegisterHandler(history);
 dashboard.RegisterHandler(new SchedulerHandler(tasker));
 dashboard.RegisterHandler(new BridgeLocalHandler(bridgeStore, bridgeHost));
 dashboard.Start(); runtime.Publish();
@@ -31,6 +34,16 @@ var exe = exeIndex >= 0 ? Path.GetFullPath(args[exeIndex + 1]) : Path.Combine(Ap
 try
 {
     using var scheduleHttp = new HttpClient();
+    using (var config = new HttpRequestMessage(HttpMethod.Post,url+"/resource-history/config"))
+    {
+        config.Headers.Add("X-Bridge-Local","1");
+        config.Content = JsonContent.Create(new { Enabled=true, IntervalSeconds=7, RetentionHours=0 },
+            options: new JsonSerializerOptions());
+        using var saved = await scheduleHttp.SendAsync(config);
+        saved.EnsureSuccessStatusCode();
+        var current = await scheduleHttp.GetFromJsonAsync<HistorySettings>(url+"/resource-history/config");
+        Check(current == new HistorySettings(true,7,0),"history HTTP settings");
+    }
     using var previewResponse = await scheduleHttp.PostAsJsonAsync(url + "/tasker/schedule-preview", new
     {
         mode = "zp",
@@ -43,6 +56,7 @@ try
         "Tasker preview lost second-level precision");
     Console.WriteLine("PASS Tasker HTTP preview returns launches 30 seconds apart");
 
+    var beforeMcp = await scheduleHttp.GetFromJsonAsync<JsonElement>(url+"/resource-history?node=local");
     await using var client = await Connect(["--runtime-file", manifest]);
     var metricsIndex = Array.IndexOf(args, "--metrics");
     if (metricsIndex >= 0) await TokenMetrics.Capture(client, args[metricsIndex + 1]);
@@ -99,6 +113,12 @@ try
     await Call(client, "resume_task", new { id });
     await Call(client, "get_task_payload", new { id });
     await Call(client, "get_resources");
+    var afterMcp = await Call(client,"get_resource_history",new { node="local" });
+    Check(afterMcp.GetProperty("rows").GetArrayLength()==beforeMcp.GetProperty("rows").GetArrayLength(),
+        "stdio MCP added samples while dashboard collection was disabled");
+    var samples = await Call(client,"get_resource_history",new { node="good", minutes=60, step_seconds=20 });
+    Check(samples.GetProperty("rows").GetArrayLength()>0 && !samples.GetProperty("rows")[0].TryGetProperty("tasks",out _),
+        "MCP history");
     await Call(client, "list_task_runtime", new { id });
     await Call(client, "list_task_runtime", new { id, kind = "queue" });
     Console.WriteLine("PASS task create/read/update, revision conflict, pause/defer/resume and runtime");
@@ -175,7 +195,7 @@ try
     File.WriteAllText(manifest, savedManifest.Replace(runtime.InstanceId, "wrong-instance"));
     await Call(client, "get_status", null, "instance_changed");
     File.WriteAllText(manifest, savedManifest);
-    await RemoteCases.Run(client, bridgeStore, bridgeHost, dbs, Call);
+    await RemoteCases.Run(client, bridgeStore, bridgeHost, dbs, history, Call);
     var latest = (await Call(client, "get_task", new { id })).GetProperty("_revision").GetString();
     await Call(client, "delete_task", new { id, revision = latest });
     await Call(client, "get_task", new { id }, "not_found");

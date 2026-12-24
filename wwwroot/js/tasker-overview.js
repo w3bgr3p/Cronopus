@@ -5,12 +5,12 @@ var taskOverviewLabels = { failures: 'Failed attempts', failureRate: 'Failure ra
     successRate: 'Success rate', successes: 'Successful attempts', tasks: 'Current status',
     memory: 'RAM', cpu: 'CPU' };
 
-function taskOverviewItems(metric) {
-    return schedules.map(function(s) {
+function taskOverviewItems(metric, sources = overviewSources()) {
+    return sources.flatMap(source => source.items.map(function(s) {
         var total = Math.max(0, parseInt(s.runs_total) || 0);
         var success = Math.min(total, Math.max(0, parseInt(s.runs_success) || 0));
         var failed = total - success;
-        var res = _resources && _resources.Tasks && _resources.Tasks[s.id];
+        var res = source.resources?.Tasks?.[s.id];
         var value = null, reason = 'No attempts yet';
         if (metric === 'tasks') value = 1;
         else if (metric === 'memory' || metric === 'cpu') {
@@ -25,13 +25,14 @@ function taskOverviewItems(metric) {
                 : metric === 'successRate' ? success / total * 100
                 : metric === 'successes' ? success : failed;
         }
-        return { id: s.id, name: s.name || '(unnamed)', status: getTaskStatus(s),
+        return { id: s.id, server: source.id, name: (source.name ? source.name+' · ' : '')+(s.name || '(unnamed)'), status: getTaskStatus(s),
             total: total, success: success, failed: failed, value: value,
             reason: value === 0 ? 'Zero for this metric' : reason };
-    }).sort(function(a, b) {
+    })).sort(function(a, b) {
         return (b.value || 0) - (a.value || 0) || a.name.localeCompare(b.name);
     });
 }
+
 
 function taskMapLayout(items, x = 0, y = 0, width = 1000, height = 420) {
     if (!items.length) return [];
@@ -59,7 +60,9 @@ function taskOverviewValue(item, metric) {
 function renderTaskOverview() {
     var metric = taskOverviewMetrics[taskOverviewMode];
     var resourceMode = taskOverviewMode === 'resources';
-    var items = taskOverviewItems(metric), measured = items.filter(function(i) { return i.value > 0; });
+    var sources = overviewSources();
+    var summary = sources.map(s=>s.name+' '+(s.status || s.items.length)).join(' · ');
+    var items = taskOverviewItems(metric,sources), measured = items.filter(function(i) { return i.value > 0; });
     var total = measured.reduce(function(sum, i) { return sum + i.value; }, 0);
     var tiles = taskMapLayout(measured);
     var choices = resourceMode ? ['memory', 'cpu'] : ['failures', 'failureRate', 'successRate', 'successes', 'tasks'];
@@ -74,7 +77,7 @@ function renderTaskOverview() {
             + '%;width:' + item.width / 10 + '%;height:' + item.height / 4.2 + '%"' : '';
         return '<button type="button" class="' + (tile ? 'task-map-tile' : 'task-map-zero') + ' ' + tone
             + '" data-task-id="' + escHtml(item.id) + '" title="' + escHtml(label) + '" aria-label="' + escHtml(label) + '"'
-            + style + ' onclick="selectRow(this.dataset.taskId)">'
+            + style + ' data-server="'+escHtml(item.server)+'" data-id="'+escHtml(item.id)+'" onclick="onServerTaskClick(event,this,false)">'
             + '<span class="task-map-name">' + escHtml(item.name) + '</span>'
             + '<span class="task-map-value">' + escHtml(value) + '</span>'
             + (tile ? '<span class="task-map-detail">' + escHtml(item.status) + ' · ' + detail + '</span>' : '') + '</button>';
@@ -86,8 +89,8 @@ function renderTaskOverview() {
         }).join('') + '</div><label>Block area: <select aria-label="Block area" onchange="setTaskOverviewMetric(this.value)">'
         + choices.map(function(key) { return '<option value="' + key + '"' + (key === metric ? ' selected' : '') + '>'
             + taskOverviewLabels[key] + '</option>'; }).join('') + '</select></label></div>'
-        + '<p class="task-map-hint">' + (resourceMode
-            ? 'Live task process trees on the selected machine. In-process runs cannot be attributed. Block areas exclude unmeasured and zero values.'
+        + '<p class="task-map-hint"><b>'+escHtml(summary)+'</b> '+ (resourceMode
+            ? 'Live task process trees on visible machines. In-process runs cannot be attributed. Block areas exclude unmeasured and zero values.'
             : 'Stored attempt counters (since last reset). Block area follows the selected metric; rates use each task’s own attempts.')
         + ' Click a task to open it. Hover or focus for exact values.</p>'
         + '<div class="task-map-legend">' + (resourceMode || metric === 'tasks'
@@ -95,7 +98,7 @@ function renderTaskOverview() {
             : '<span class="fail">All attempts failed</span><span class="mixed">Mixed results</span><span class="done">All attempts succeeded</span>') + '</div>'
         + (tiles.length ? '<div class="task-map" role="group" aria-label="Tasks by ' + taskOverviewLabels[metric] + '">'
             + tiles.map(function(i) { return button(i, true); }).join('') + '</div>'
-            : '<div class="task-map-empty">' + (!items.length ? 'No tasks yet.' : resourceMode && !_resources
+            : '<div class="task-map-empty">' + (!sources.length ? 'Select a machine above the chart.' : !items.length ? 'No tasks available.' : resourceMode && !sources.some(s=>s.resources)
                 ? 'Resource measurements unavailable. Waiting for the next sample.' : 'No positive values for this metric.') + '</div>')
         + (items.length > tiles.length ? '<details class="task-map-remainder" open><summary>Zero / unavailable · '
             + (items.length - tiles.length) + ' tasks</summary><div class="task-map-zeros">'
@@ -125,7 +128,7 @@ function updateTaskOverview() {
     }
     if (collapsed && host.querySelector('details')) host.querySelector('details').open = false;
     if (taskId) Array.from(host.querySelectorAll('[data-task-id]')).find(function(el) {
-        return el.dataset.taskId === taskId;
+        return el.dataset.taskId === taskId && el.dataset.server === active.dataset.server;
     })?.focus({ preventScroll: true });
 }
 
@@ -133,6 +136,7 @@ function setTaskOverviewMode(mode) {
     if (mode !== 'results' && mode !== 'resources') return;
     taskOverviewMode = mode;
     updateTaskOverview();
+    if (mode === 'resources') refreshMachineStats();
 }
 
 function setTaskOverviewMetric(metric) {

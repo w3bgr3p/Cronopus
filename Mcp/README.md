@@ -91,6 +91,7 @@ output schema is deliberately omitted from the catalog.
 | `get_task` | Settings and _revision; include_payload is opt-in |
 | `get_task_payload` | Payload schema/values as native JSON |
 | `get_resources` | CPU/memory/instance totals; include_details is opt-in |
+| `get_resource_history` | Stored local and remote samples, failures and coverage |
 | `list_task_runtime` | instances/queue, offset, limit 1..500 (default 20) |
 | `read_task_output` | Bounded local text or remote output pages; see below |
 | `create_task` | Typed `settings`; defaults to disabled, schedule off |
@@ -102,6 +103,34 @@ output schema is deliberately omitted from the catalog.
 | `stop_task` | Kill all task instances or one exact `run_id`; schedule stays active |
 | `clear_task_queue` | Delete only pending queue entries |
 | `delete_task` | `id`, latest `revision`; kills instances, preserves script files |
+
+### Resource history
+
+`get_resource_history(node="all", minutes=60, step_seconds=20)` and
+`GET /resource-history?node=all&minutes=60&step_seconds=20` read the same
+dashboard database without contacting nodes. Use `local` or a saved connection ID
+for one series. Supply inclusive ISO UTC `from` and `to` instead of `minutes`
+(default 60). The default step of zero returns all polls. Positive steps select
+one row per node per bucket starting at the window start, preferring the first
+failure, otherwise the first success. Repeat filters with `cursor=next_cursor`
+until null. Pages default to 500 rows, maximum 5000, and may end early for size.
+
+`rows` are chronological with utc, node, ok, latency_ms, error, cpu_pct,
+memory_mb, total_memory_mb, instances, processes and master_mb. Failed samples
+have null counters. `include_tasks=true` adds a task ID map for active tasks
+(Instances, Processes, MemoryMB, CpuPct). `coverage` lists each retained node's
+earliest and latest UTC times and failures in the full window before thinning.
+
+Config → Services → Resource history applies immediately. The dashboard polls
+every 20 seconds by default, allowing a 15-second timeout and 24 observations
+in eight minutes. Retention defaults to 48 hours. Zero or disabling stops polls
+and cleanup, leaving existing rows readable. Cleanup runs at startup and hourly.
+No remote update is needed. Only the dashboard collects data.
+
+At three nodes and 50 active tasks each, 25,920 samples over 48 hours project
+to about 53 MiB in SQLite including indexes (647,168 bytes for 300 synthetic
+samples with Brotli task maps). Errors and task IDs affect size. Set
+`CRONOPUS_HISTORY_SIZE=1` for the optional integration measurement.
 
 Task tools accept `node`, default `local`. A remote node is a saved connection ID,
 not its label, IP or node UUID. Configure Remote Tasker in the dashboard first.

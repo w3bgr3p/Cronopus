@@ -16,8 +16,8 @@ with sync_playwright() as p:
     page.locator('[data-resource-row=X] button').click()
     expect(field).to_have_value('2')
     field.fill('7')
-    with page.expect_response('**/tasker/save') as saved:
-        page.locator('#saveBas').click()
+    with page.expect_response('**/tasker/payload') as saved:
+        page.locator('.dtab[data-tab=execution]').click()
     assert saved.value.json()['ok']
     page.reload()
     page.locator('.schedule-row').filter(has_text='Fixture').first.click()

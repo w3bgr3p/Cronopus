@@ -11,7 +11,6 @@ async function renderBasPayload(task) {
     editor.dataset.version = task.edit_version || '';
     const status = editor.querySelector('#resourceStatus');
     const json = editor.querySelector('#basValues');
-    const save = editor.querySelector('#saveBas');
     const reload = editor.querySelector('#loadResources');
     const form = new BasResourceForm(editor.querySelector('#resourceFields'), json, status);
     const context = _taskerContext();
@@ -24,7 +23,6 @@ async function renderBasPayload(task) {
     }
     async function load() {
         reload.disabled = true;
-        save.disabled = true;
         status.textContent = 'Reading XML…';
         try {
             if (!path) throw new Error('Choose a BAS XML file in Settings.');
@@ -40,7 +38,7 @@ async function renderBasPayload(task) {
             if (!current()) return;
             if (!response.ok || !data.bas) throw new Error(data.error || 'Cannot read BAS resources');
             form.load(data.bas);
-            save.disabled = false;
+            bindDetailSave(editor,task,()=>({schema:'[]',values:JSON.stringify(form.values())}),editor._detailSave);
         } catch (error) {
             if (current()) status.textContent = error.message;
         } finally {
@@ -54,14 +52,5 @@ async function renderBasPayload(task) {
         if (event.target.closest('.resource-footer button')) capture();
     });
     reload.onclick = load;
-    save.onclick = async () => {
-        try {
-            form.values();
-            capture();
-            save.disabled = true;
-            await saveSchedule(task.id);
-        } catch (error) { status.textContent = error.message; }
-        finally { save.disabled = false; }
-    };
     await load();
 }

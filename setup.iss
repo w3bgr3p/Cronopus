@@ -4,8 +4,8 @@
 
 [Setup]
 AppName=Cronopus
-AppVersion=1.3.1.3
-AppVerName=Cronopus 1.3.1.3
+AppVersion=1.3.1.5
+AppVerName=Cronopus 1.3.1.5
 ; По умолчанию предлагаем локальную папку, но даем ВЫБОР
 DefaultDirName={localappdata}\Cronopus
 DefaultGroupName=Cronopus

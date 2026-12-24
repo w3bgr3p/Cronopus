@@ -74,6 +74,24 @@ public sealed class McpReadTools(McpConnection connection, McpDocuments document
     public Task<CallToolResult> Payload([Description("Task id")] string id, CancellationToken ct,
         [Description("local or saved connection id")] string node = "local") => Get("payload", id, node, ct);
 
+    [McpServerTool(Name = "get_resource_history", ReadOnly = true, OpenWorld = false)]
+    [Description("Dashboard history for all, local or a saved node ID. Use ISO UTC from/to or minutes (default 60). Step selects one sample per node per bucket, failures first. Repeat filters with next_cursor.")]
+    public Task<CallToolResult> History(CancellationToken ct, string node = "all", string? from = null,
+        string? to = null, int? minutes = null, int step_seconds = 0, bool include_tasks = false,
+        int limit = 500, string? cursor = null) => McpResults.Execute(async () =>
+    {
+        var query = System.Web.HttpUtility.ParseQueryString("");
+        query["node"] = node;
+        if (from != null) query["from"] = from;
+        if (to != null) query["to"] = to;
+        if (minutes != null) query["minutes"] = minutes.ToString();
+        query["step_seconds"] = step_seconds.ToString();
+        query["include_tasks"] = include_tasks.ToString();
+        query["limit"] = limit.ToString();
+        if (cursor != null) query["cursor"] = cursor;
+        return await connection.Request("GET", "/resource-history?" + query, null, ct);
+    });
+
     [McpServerTool(Name = "get_resources", ReadOnly = true, OpenWorld = false)]
     [Description("CPU/memory/instance totals. Per-task and per-instance detail is opt-in.")]
     public Task<CallToolResult> Resources(CancellationToken ct, [Description("local or saved connection id")] string node = "local",

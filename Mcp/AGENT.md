@@ -6,6 +6,11 @@ Use tool schemas directly. Read a documentation topic only when needed.
 All MCP descriptions, instructions and documentation are English.
 
 - Task tools default to `node=local`. `list_nodes` supplies remote connection IDs.
+- `get_resource_history(node="all", minutes=60, step_seconds=20)` reads the
+  dashboard database. Use local or a saved ID for one node. ISO UTC from/to
+  replace minutes. Repeat filters with cursor=next_cursor until null. Coverage
+  includes retained bounds and failure counts before thinning. Request
+  include_tasks=true only for active task counters. Default limit 500, max 5000.
 - Find IDs with `list_tasks(search=...)`; default pages contain 20 compact rows.
   Reuse `next_cursor` with the same search/node; null ends enumeration.
 - `get_task` supplies `_revision`. Pass it as `revision` to update/delete.

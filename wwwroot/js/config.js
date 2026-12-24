@@ -420,6 +420,33 @@
     }
 
     // ── Memory Watchdog ───────────────────────────────────────────────
+    async function historySettings(event) {
+        event?.preventDefault();
+        const form = document.getElementById('historyForm');
+        const button = form.querySelector('button');
+        const status = document.getElementById('historyStatus');
+        const enabled = document.getElementById('historyEnabled');
+        const interval = document.getElementById('historyInterval');
+        const retention = document.getElementById('historyRetention');
+        button.disabled = true;
+        try {
+            const response = await fetch('/resource-history/config', event ? {
+                method: 'POST', headers: {'Content-Type':'application/json','X-Bridge-Local':'1'},
+                body: JSON.stringify({Enabled:enabled.checked, IntervalSeconds:interval.valueAsNumber,
+                    RetentionHours:retention.valueAsNumber})
+            } : {cache:'no-store'});
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const data = await response.json();
+            enabled.checked = data.Enabled;
+            interval.value = data.IntervalSeconds;
+            retention.value = data.RetentionHours;
+            status.textContent = event ? 'Saved' : '';
+        } catch (error) { status.textContent = error.message; }
+        finally { button.disabled = !interval.value; }
+    }
+    document.getElementById('historyForm').addEventListener('submit', historySettings);
+    historySettings();
+
     function renderWatchdog(d) {
         const stateEl = document.getElementById('wdState');
         stateEl.innerHTML = d.enabled

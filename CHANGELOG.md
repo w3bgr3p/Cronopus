@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.1.5
+
+- Tasker: view CPU and RAM history for selected machines. The same selection filters summary counts and the Results and Resources maps. Click Tasks to return to the overview.
+- Tasker: edit schedules, threads and limits directly in Execution. Active instances now include single-thread tasks. Click Preview again to collapse upcoming runs.
+- Tasker: changes to existing tasks in Execution, Settings and Payload save automatically when leaving the editor.
+
+## 1.3.1.4
+
+- Tasker: record local and remote resource usage, response times and failures. Configure sampling and retention under Config → Services and read history over HTTP or MCP.
+
 ## 1.3.1.3
 
 - Tasker: toggle the server tree from the toolbar. Clear the task selection to see task counts, CPU and memory usage for each machine below the summary cards.

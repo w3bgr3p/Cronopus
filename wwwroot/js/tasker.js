@@ -107,6 +107,7 @@ document.addEventListener('DOMContentLoaded', function() {
     restoreLayout();
     document.getElementById('detailBody').addEventListener('input', markTaskDirty);
     document.getElementById('detailBody').addEventListener('change', markTaskDirty);
+    installTaskAutosave();
     document.getElementById('detailBody').addEventListener('click', function(e) {
         if (e.target.closest('.wd-btn')) markTaskDirty();
     });
@@ -168,13 +169,13 @@ async function loadList(restoreSelection) {
     if (selectedId && !formDirty) {
         var still = schedules.find(function(s) { return s.id === selectedId; });
         if (still && JSON.stringify(still) !== JSON.stringify(before)) {
+            if (before && (still._revision !== before._revision || still.executor !== before.executor ||
+                still.script_path !== before.script_path)) {
+                taskDraft = null;
+                resetPayloadEditor();
+            }
             renderDetailActions(still);
-            // Runtime updates must leave Schedule controls in place during a click.
-            var redrawDetail = activeTab !== 'schedule' || !before
-                || ['schedule_mode', 'schedule_json', 'cron', 'enabled'].some(function(key) {
-                    return still[key] !== before[key];
-                });
-            if (activeTab !== 'output' && redrawDetail) renderDetail(still);
+            if (activeTab !== 'output') renderDetail(still);
         } else if (still && JSON.stringify(_selectedList()) !== beforeSel) {
             renderDetailActions(still);
         }
@@ -266,11 +267,11 @@ function updateInstanceResources(id, fallback) {
     if (id !== selectedId || activeTab !== 'execution') return;
     var details = _resources && _resources.InstanceDetails;
     var list = details && details[id];
-    if (!list && details) list = [];
-    if (!list && fallback) list = fallback.map(function(r) {
-        return { RunId: r.runId, UptimeSec: r.uptimeSec, MemoryMB: r.memoryMB,
-            Processes: r.processes, InProcess: r.inProcess === 'true' };
+    if (!list?.length && Array.isArray(fallback)) list = fallback.map(function(r) {
+        return { RunId: r.runId, Pid: Number(r.pid), UptimeSec: Number(r.uptimeSec), MemoryMB: Number(r.memoryMB),
+            Processes: r.processes, InProcess: String(r.inProcess) === 'true' };
     });
+    if (!list && details) list = [];
     if (!list) return;
     list = list.slice().sort(function(a, b) { return b.UptimeSec - a.UptimeSec; });
     var mem = document.getElementById('procMem');
@@ -286,7 +287,7 @@ function updateInstanceResources(id, fallback) {
             : fmtMB(inst.MemoryMB) + ' · ' + (inst.Processes == null ? '—' : inst.Processes) + ' proc';
         return '<div class="inst-row">'
             + '<span class="inst-id">' + escHtml(inst.RunId) + '</span>'
-            + '<span class="inst-meta" title="Instance with all child processes">' + inst.UptimeSec + 's · ' + usage + '</span>'
+            + '<span class="inst-meta" title="Instance with all child processes">' + (inst.Pid > 0 ? 'PID ' + Number(inst.Pid) + ' · ' : '') + inst.UptimeSec + 's · ' + usage + '</span>'
             + '<button class="btn stop sm" title="Kill this instance" onclick="killOneInstance(\'' + escHtml(id) + '\',\'' + escHtml(inst.RunId) + '\')">✕</button>'
             + '</div>';
     }).join('');
@@ -302,6 +303,28 @@ var taskGroupDepth = 1;
 var showServerTree = false;
 var loadedTaskServer;
 var serverSnapshots = new Map();
+var hiddenOverviewNodes = new Set();
+
+function overviewSources() {
+    if (!window.TaskerBridge?.connections) return [{id:'',name:'',items:schedules,resources:_resources}];
+    const active = window.TaskerBridge.context().nodeId || '';
+    return taskerServers().filter(s => !hiddenOverviewNodes.has(s.id)).map(server => {
+        const current = server.id === active && loadedTaskServer === active;
+        const state = serverSnapshots.get(server.id);
+        return {
+            id: server.id, name: server.name.split(' (')[0],
+            items: current ? schedules : state?.error ? [] : state?.items || [],
+            resources: current ? _resources : state?.resources,
+            status: current ? '' : state?.error ? 'offline' : !state?.items ? 'loading' : ''
+        };
+    });
+}
+
+function overviewSelectionChanged() {
+    renderGlobalStats();
+    refreshServerTree();
+    refreshMachineStats();
+}
 var collapsedServers = new Set();
 var initializedServerGroups = new Set();
 
@@ -325,8 +348,9 @@ function renderMachineStats() {
 }
 
 function refreshMachineStats() {
-    if (!showServerTree || document.hidden || !document.getElementById('machineStats')) return;
+    if (document.hidden || !document.getElementById('machineStats')) return;
     taskerServers().forEach(async function(server) {
+        if (!showServerTree && (hiddenOverviewNodes.has(server.id) || taskOverviewMode !== 'resources')) return;
         var state = serverSnapshots.get(server.id);
         if (!state || state.reading || state.error || server.id === (window.TaskerBridge.context().nodeId || '')) return;
         state.reading = true;
@@ -336,14 +360,19 @@ function refreshMachineStats() {
             state.resources = null;
         } finally {
             state.reading = false;
-            if (serverSnapshots.get(server.id) === state) renderMachineStats();
+            if (serverSnapshots.get(server.id) === state) {
+                renderMachineStats();
+                if (taskOverviewMode === 'resources' && !hiddenOverviewNodes.has(server.id)) updateTaskOverview();
+            }
         }
     });
 }
 
 function refreshServerTree() {
-    if (!showServerTree) return;
+    if (!showServerTree && !document.getElementById('taskOverview')) return;
     taskerServers().forEach(async function(server) {
+        if (!showServerTree && (hiddenOverviewNodes.has(server.id) ||
+            server.id === (window.TaskerBridge.context().nodeId || ''))) return;
         var state = serverSnapshots.get(server.id);
         if (!state) {
             state = { items: null, error: '', pending: false };
@@ -364,6 +393,8 @@ function refreshServerTree() {
         } finally {
             state.pending = false;
             if (changed && showServerTree && serverSnapshots.get(server.id) === state) { renderList(); renderMachineStats(); }
+            if (changed && !selectedId && document.getElementById('taskOverview') &&
+                serverSnapshots.get(server.id) === state && !hiddenOverviewNodes.has(server.id)) renderGlobalStats();
         }
     });
 }
@@ -410,7 +441,7 @@ function applyGrouping(depth, nextTree) {
         document.body.classList.toggle('tasker-server-tree', showServerTree);
     }
     if (showServerTree) refreshServerTree();
-    else serverSnapshots.clear();
+    else if (!document.getElementById('taskOverview')) serverSnapshots.clear();
     renderList();
     renderMachineStats();
     refreshMachineStats();
@@ -736,7 +767,7 @@ function renderBulkState() {
     if (el) {
         el.style.display = n > 1 ? '' : 'none';
         el.textContent = n > 1
-            ? n + ' tasks selected. Fields you change in Settings or Schedule are saved to all of them (the name is not); '
+            ? n + ' tasks selected. Execution changes autosave to all of them. Settings changes apply to all except the name; '
               + 'Run, pause, Restart, Interrupt, Reset attempts and Eliminate also apply to all of them. '
               + 'Ctrl+click adds or removes a task, Shift+click selects a range.'
             : '';
@@ -795,8 +826,9 @@ function renderGlobalStats() {
     var body = document.getElementById('detailBody');
     var prevScroll = body.scrollTop;
 
-    var total = schedules.length, running = 0, scheduled = 0, errors = 0, off = 0;
-    schedules.forEach(function(s) {
+    var overviewTasks = overviewSources().flatMap(source => source.items);
+    var total = overviewTasks.length, running = 0, scheduled = 0, errors = 0, off = 0;
+    overviewTasks.forEach(function(s) {
         var st = getTaskStatus(s);
         if (st === 'running') running++;
         if (st === 'planned') scheduled++;
@@ -827,10 +859,12 @@ function renderGlobalStats() {
         '<div class="ov-wrap">'
         + statTiles
         + '<section id="machineStats" aria-label="Machine status"></section>'
+        + '<tasker-history></tasker-history>'
         + '<section id="taskOverview" aria-label="Task overview">' + renderTaskOverview() + '</section>'
         + '<div class="ov-links">' + links + '</div>'
         + '</div>';
     renderMachineStats();
+    refreshServerTree();
     refreshMachineStats();
     body.scrollTop = prevScroll;
 }
@@ -859,7 +893,7 @@ async function selectRow(id, keepSelection, initialTab) {
     if (!s) return;
     renderList();
     showDetailHeader(s);
-    activeTab = initialTab || 'execution';
+    activeTab = initialTab && initialTab !== 'schedule' ? initialTab : 'execution';
     setActiveTab(activeTab);
     renderDetail(taskDraft || s);
     showBottomPanels(s);
@@ -1151,7 +1185,6 @@ function renderDetail(s) {
     syncTrafficTab(s);
     if      (activeTab === 'settings') renderSettings(s);
     else if (activeTab === 'payload') renderPayloadTab(s);
-    else if (activeTab === 'schedule') renderSchedule(s);
     else if (activeTab === 'traffic')  renderTrafficTab(s);
     else                               renderExecution(s);
     _captureBaseline();
@@ -1207,6 +1240,7 @@ function renderTrafficTab(s) {
 }
 
 function switchTab(tab) {
+    if (tab === 'schedule') tab = 'execution';
     if (activeTab === 'payload') _collectValues();
     pmSequence++;
     captureTaskDraft();
@@ -1242,6 +1276,26 @@ function stopProcStatsPoll() {
 var _instCache = {};
 var _commandCache = Object.create(null);
 
+function executionLimitsHtml(s) {
+    return '<div class="execution-limits" data-executor="' + escHtml(s.executor || '') + '">'
+        + '<div class="info-card-title">Threads &amp; limits</div><div class="limit-fields"><div>'
+        + '<label class="form-label" for="f_max_threads" id="threadsLabel" title="Maximum number of simultaneous task instances.">Threads</label>'
+        +   '<input class="form-input" id="f_max_threads" type="number" min="1" max="256" style="width:70px" value="' + (s.max_threads || '1') + '" oninput="onThreadsChanged()">'
+        + '</div><div><label class="form-label" for="f_on_overlap" id="overlapLabel">When full</label>'
+        + '<select class="form-input" id="f_on_overlap" onchange="onOverlapChanged()">'
+        + '<option value="skip"         ' + (s.on_overlap === 'skip'         ? 'selected' : '') + '>Skip</option>'
+        + '<option value="parallel"     ' + (s.on_overlap === 'parallel'     ? 'selected' : '') + '>Queue</option>'
+        + '<option value="kill_restart" ' + (s.on_overlap === 'kill_restart' ? 'selected' : '') + '>Kill &amp; restart</option>'
+        + '</select>'
+        + '</div><div><label class="form-label" for="f_timeout_seconds" title="Seconds before a run is stopped. Set to 0 for no limit.">Max runtime</label>'
+        +   '<input class="form-input" id="f_timeout_seconds" type="number" min="0" max="604800" style="width:90px" value="' + (s.timeout_seconds || '0') + '">'
+        + '</div></div></div>';
+}
+
+function executionEditorKey(s) {
+    return JSON.stringify([loadedTaskServer,s.id,s.schedule_mode,s.schedule_json,s.cron,s.enabled,s.executor,s.max_threads,s.on_overlap,s.timeout_seconds]);
+}
+
 function renderExecution(s) {
     stopProcStatsPoll();
     var pollVersion = _executionPollVersion;
@@ -1259,10 +1313,10 @@ function renderExecution(s) {
     // Многопоточная задача: ёмкость больше одной нити либо очередь поверх неё.
     var isMulti = (parseInt(s.max_threads || '1', 10) || 1) > 1 || s.on_overlap === 'parallel';
 
-    document.getElementById('detailBody').innerHTML =
-        '<div class="detail-grid">'
+    var executionHtml =
+        '<div class="detail-grid execution-grid">'
         + '<div class="detail-section">'
-        + '<div class="info-card-title">Execution</div>'
+        + '<div class="execution-stats"><div class="info-card-title">Execution</div>'
         + infoRow('Command', '<code id="executionCommand" style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:text">' + escHtml(_commandCache[s.id] || 'Loading…') + '</code>')
         + infoRow('Status',     '<span class="' + (isRunning ? 'green' : status === 'error' ? 'red' : '') + '">' + status + '</span>')
         + infoRow('Is Working', isRunning ? '<span class="green">Yes</span>' : 'No')
@@ -1278,9 +1332,9 @@ function renderExecution(s) {
         + (isRunning
             ? infoRow('Resources', '<span id="procTotalMem" class="accent" title="All instances with their child processes">' + (taskMemText(s.id) || '—') + '</span>')
             : '')
-        + '</div>'
-        + '<div class="detail-section">'
-        + '<div class="info-card-title">Scheduler</div>'
+        + '</div>' + executionLimitsHtml(s) + '</div>'
+        + '<div class="detail-section scheduler-card">'
+        + '<div class="info-card-title">Scheduler</div><div class="scheduler-summary">'
         // Строка Active есть только у задачи с расписанием.
         + ((s.schedule_mode || 'off') !== 'off'
             ? infoRow('Active', s.enabled !== 'false' ? '<span class="green">True</span>' : '<span class="red">False</span>')
@@ -1291,11 +1345,8 @@ function renderExecution(s) {
             ? infoRow('Deferred until', escHtml(new Date(s.deferred_until).toLocaleString())) : '')
         + (scheduleHeld(s) && s.defer_reason ? infoRow('Reason', escHtml(s.defer_reason)) : '')
         + infoRow('Period',     trigger)
-        + infoRow('Threads',    s.max_threads || '1')
-        + infoRow('When full',  OVERLAP_LABELS[s.on_overlap] || s.on_overlap || '—')
-        + infoRow('Max runtime', (parseInt(s.timeout_seconds || '0', 10) || 0) > 0 ? s.timeout_seconds + 's' : 'no limit')
-        + '</div>'
-        + (isRunning && isMulti
+        + '</div><div id="inlineSchedule"></div></div>'
+        + (isRunning
             ? '<div class="detail-section" id="instancesCard"><div class="info-card-title">Active instances<span class="inst-count" id="instancesCount">' + ((_instCache[s.id] || {}).count || '') + '</span></div><div class="inst-list" id="instancesList">' + ((_instCache[s.id] || {}).html || '—') + '</div></div>'
             : '')
         // Очередь скрыта, пока в ней пусто, и раскрывается опросом. Прежнее условие
@@ -1304,6 +1355,33 @@ function renderExecution(s) {
         + '<div class="detail-section" id="queueCard" style="display:none"><div class="info-card-title">Queue (pending)</div><div id="queueList">—</div>'
         + '<button class="btn sm" style="margin-top:4px" onclick="clearQueue(\'' + escHtml(s.id) + '\')">Clear queue</button></div>'
         + '</div>';
+
+    var body = document.getElementById('detailBody');
+    var editor = document.getElementById('inlineSchedule');
+    var key = executionEditorKey(s);
+    // Keep the live controls, focus and preview intact when only runtime counters change.
+    if (editor?.parentElement && editor._scheduleKey === key) {
+        var fresh = document.createElement('div');
+        fresh.innerHTML = executionHtml;
+        var card = editor.parentElement;
+        var grid = card.parentElement;
+        card.querySelector('.scheduler-summary').replaceWith(fresh.querySelector('.scheduler-summary'));
+        grid.querySelector('.execution-stats').replaceWith(fresh.querySelector('.execution-stats'));
+        while (card.nextElementSibling) card.nextElementSibling.remove();
+        grid.append(...fresh.querySelectorAll('#instancesCard, #queueCard'));
+    } else {
+        body.innerHTML = executionHtml;
+        editor = document.getElementById('inlineSchedule');
+        if (editor) {
+            onThreadsChanged();
+            renderSchedule(s, editor);
+            editor._scheduleKey = key;
+            if (editor.parentElement && s.id && selectedId !== '__new__') {
+                editor._autosave = { id:s.id, context:_taskerContext(), baseline:collectScheduleFields(s),
+                    revision:s._revision, settingsDirty:formDirty };
+            }
+        }
+    }
 
     if (isRunning) {
         var id = s.id;
@@ -1335,10 +1413,10 @@ function renderExecution(s) {
 
         updateInstanceResources(id);
         if (!isMulti) pollStats();
-        if (isMulti)  pollInstances();
+        pollInstances();
         _procStatsPoll = setInterval(function() {
             if (!isMulti) pollStats();
-            if (isMulti)  pollInstances();
+            pollInstances();
         }, 2000);
     }
 
@@ -1455,9 +1533,10 @@ function renderSettings(s) {
     syncTrafficTab(s);
     var id   = s.id || '';
     var spec = execSpec(s.executor);
+    const previous = document.getElementById('settingsForm')?._detailSave;
 
     document.getElementById('detailBody').innerHTML =
-        '<div class="form-grid">'
+        '<div class="form-grid" id="settingsForm">'
         + '<div class="form-label">Name</div>'
         + '<input class="form-input" id="f_name" value="' + escHtml(s.name) + '">'
         + '<div class="form-label">Executor</div>'
@@ -1473,31 +1552,12 @@ function renderSettings(s) {
         + '<input class="form-input" id="f_args" value="' + escHtml(s.args) + '"' + (spec.noArgs ? ' style="display:none"' : '') + '>'
         + venvRowHtml(s, id)
         + browserSectionHtml(s)
-        + '<div class="form-section">Threads</div>'
-        + '<div class="form-label">Threads</div>'
-        + '<div style="display:flex;gap:6px;align-items:center;">'
-        +   '<input class="form-input" id="f_max_threads" type="number" min="1" max="256" style="width:70px" value="' + (s.max_threads || '1') + '" oninput="onThreadsChanged()">'
-        +   '<span style="color:var(--text2);font-size:10px;">how many instances of the task may run at once</span>'
-        + '</div>'
-        + '<div class="form-label">When full</div>'
-        + '<select class="form-input" id="f_on_overlap" onchange="onOverlapChanged()">'
-        + '<option value="skip"         ' + (s.on_overlap === 'skip'         ? 'selected' : '') + '>Skip — drop the extra run</option>'
-        + '<option value="parallel"     ' + (s.on_overlap === 'parallel'     ? 'selected' : '') + '>Queue — hold extra runs in a queue</option>'
-        + '<option value="kill_restart" ' + (s.on_overlap === 'kill_restart' ? 'selected' : '') + '>Kill &amp; restart — stop the running ones and start over</option>'
-        + '</select>'
-        + '<div class="form-label"></div>'
-        + '<div id="f_threads_hint" style="color:var(--text2);font-size:10px;"></div>'
-        + '<div class="form-section">Limits</div>'
-        + '<div class="form-label">Max runtime</div>'
-        + '<div style="display:flex;gap:6px;align-items:center;">'
-        +   '<input class="form-input" id="f_timeout_seconds" type="number" min="0" max="604800" style="width:90px" value="' + (s.timeout_seconds || '0') + '">'
-        +   '<span style="color:var(--text2);font-size:10px;">seconds before a run is aborted; 0 — no limit</span>'
-        + '</div>'
-        + '<div class="form-actions"><button class="btn primary bulk-save" onclick="saveSchedule(\'' + escHtml(id) + '\')">' + _saveLabel() + '</button></div>'
+        + (id ? '<div class="form-actions"><span role="status" data-save-state></span></div>'
+              : '<div class="form-actions"><button class="btn primary" onclick="saveSchedule()">Create task</button></div>')
         + '</div>';
 
     if (s.executor === 'xml') browserSyncRows();
-    onThreadsChanged();
+    if (id) bindDetailSave(document.getElementById('settingsForm'),s,()=>collectScheduleFields(s),previous);
 }
 
 /// Поле пути: файл с пикером, папка с пикером каталога либо команда без пикера.
@@ -1546,9 +1606,6 @@ function _formSnapshot() {
     snap.executor    = (document.getElementById('f_executor')    || {}).value || 'python';
     snap.script_path = (document.getElementById('f_script_path') || {}).value || '';
     snap.args        = (document.getElementById('f_args')        || {}).value || '';
-    snap.on_overlap  = (document.getElementById('f_on_overlap')  || {}).value || 'skip';
-    snap.max_threads = (document.getElementById('f_max_threads') || {}).value || '1';
-    snap.timeout_seconds = (document.getElementById('f_timeout_seconds') || {}).value || '0';
     var venv = document.getElementById('f_use_venv');
     if (venv) snap.use_venv = venv.checked ? 'true' : 'false';
     if (document.getElementById('b_mode')) snap.browser_json = JSON.stringify(collectBrowser());
@@ -1783,13 +1840,13 @@ function zpFromSaved(s) {
 
 var _zp = zpDefaults();
 
-function renderSchedule(s) {
+function renderSchedule(s, target) {
     var mode = s.schedule_mode || 'off';
     _zp = zpFromSaved(s);
 
-    document.getElementById('detailBody').innerHTML =
+    target.innerHTML =
         '<div class="form-grid">'
-        + '<div class="form-label">Schedule</div>'
+        + '<div class="form-label">Mode</div>'
         + '<input type="hidden" id="f_schedule_mode" value="' + escHtml(mode) + '">'
         + '<div class="schedule-mode-switch" role="group" aria-label="Schedule mode">'
         + [['off', 'Disabled'], ['zp', 'ZP style'], ['cron', 'Cron']].map(function(option) {
@@ -1853,8 +1910,9 @@ function scheduleActionsHtml(s, withToggle) {
               + '</div>'
             : '')
         + '<div class="form-actions">'
-        + (withToggle ? '<button class="btn" onclick="previewSchedule()">Preview</button>' : '')
-        + '<button class="btn primary bulk-save" onclick="saveSchedule(\'' + escHtml(s.id || '') + '\')">' + _saveLabel() + '</button>'
+        + (withToggle ? '<button class="btn" aria-controls="schedulePreview" aria-expanded="false" onclick="previewSchedule(this)">Preview</button>' : '')
+        + (s.id ? '<span id="executionSaveState" role="status" aria-live="polite"></span>'
+            : '<button class="btn primary bulk-save" onclick="saveSchedule()">Create task</button>')
         + '</div>'
         + '</div>';
 }
@@ -1909,8 +1967,8 @@ function zpFormHtml(s) {
         + '<div class="form-label" id="z_windows_label">Time windows</div>'
         + '<div id="z_windows_wrap">'
         +   '<div id="z_windows"></div>'
-        +   '<button class="btn sm" onclick="zpAddWindow()" style="margin-top:4px;">+ Add a window</button>'
-        +   '<div style="color:var(--text2);font-size:10px;margin-top:3px;">empty — around the clock</div>'
+        +   '<button class="btn sm" onclick="zpAddWindow()">+ Add a window</button>'
+        +   '<span class="window-hint">Around the clock</span>'
         + '</div>'
 
         + '<div class="form-label" id="z_repeat_label">Repeat mode</div>'
@@ -1986,8 +2044,8 @@ function zpRenderWindows() {
     }).join('');
 }
 
-function zpAddWindow()  { _zp.windows.push({ from: '09:00', to: '18:00' }); zpRenderWindows(); }
-function zpRemoveWindow(i) { _zp.windows.splice(i, 1); zpRenderWindows(); }
+function zpAddWindow()  { _zp.windows.push({ from: '09:00', to: '18:00' }); zpRenderWindows(); markTaskDirty(); }
+function zpRemoveWindow(i) { _zp.windows.splice(i, 1); zpRenderWindows(); markTaskDirty(); }
 function zpSetWindow(i, key, val) { if (_zp.windows[i]) _zp.windows[i][key] = val; }
 
 /// Форма → JSON для колонки schedule_json.
@@ -2026,10 +2084,14 @@ function _num(id, fallback) {
 
 /// Предпросмотр ближайших запусков — заодно проверяет настройки:
 /// пока сервер возвращает ошибки, расписание считается невалидным.
-async function previewSchedule() {
+async function previewSchedule(button) {
     var box  = document.getElementById('schedulePreview');
     var mode = _val('f_schedule_mode', 'off');
     if (!box || mode === 'off') return;
+    const request = box._previewRequest = (box._previewRequest || 0) + 1;
+    const close = !!box.textContent;
+    button?.setAttribute('aria-expanded',String(!close));
+    if (close) { box.replaceChildren(); return; }
 
     box.textContent = 'calculating...';
     var body = mode === 'cron'
@@ -2043,6 +2105,7 @@ async function previewSchedule() {
             body:    JSON.stringify(body),
         });
         var data = await res.json();
+        if (box._previewRequest !== request) return;
         if (!data.ok) {
             box.innerHTML = '<span style="color:var(--red)">' + (data.errors || []).map(escHtml).join('<br>') + '</span>';
             return;
@@ -2053,7 +2116,7 @@ async function previewSchedule() {
         }
         box.innerHTML = 'Upcoming runs (UTC):<br>' + data.times.map(escHtml).join('<br>');
     } catch (e) {
-        box.textContent = e.message;
+        if (box._previewRequest === request) box.textContent = e.message;
     }
 }
 
@@ -2455,16 +2518,10 @@ function collectScheduleFields(prev) {
     var payload = {};
 
     if (document.getElementById('f_name')) {
-        var maxThreadsEl = document.getElementById('f_max_threads');
         var venvEl       = document.getElementById('f_use_venv');
         payload.name        = document.getElementById('f_name').value.trim();
         payload.executor    = document.getElementById('f_executor').value;
         payload.script_path = document.getElementById('f_script_path').value.trim();
-        payload.on_overlap  = document.getElementById('f_on_overlap').value;
-        payload.max_threads = maxThreadsEl ? maxThreadsEl.value : '1';
-        var timeoutEl = document.getElementById('f_timeout_seconds');
-        payload.timeout_seconds = timeoutEl ? (parseInt(timeoutEl.value, 10) > 0 ? String(parseInt(timeoutEl.value, 10)) : '0')
-                                            : (prev.timeout_seconds || '0');
         payload.use_venv    = venvEl ? (venvEl.checked ? 'true' : 'false') : (prev.use_venv || 'false');
 
         // У npm поля Arguments нет: их пишет выпадашка скриптов проекта.
@@ -2475,6 +2532,14 @@ function collectScheduleFields(prev) {
         if (document.getElementById('b_mode')) payload.browser_json = JSON.stringify(collectBrowser());
     }
 
+    var maxThreadsEl = document.getElementById('f_max_threads');
+    if (maxThreadsEl) {
+        payload.on_overlap  = document.getElementById('f_on_overlap').value;
+        payload.max_threads = maxThreadsEl.value;
+        var timeoutEl = document.getElementById('f_timeout_seconds');
+        payload.timeout_seconds = timeoutEl ? (parseInt(timeoutEl.value, 10) > 0 ? String(parseInt(timeoutEl.value, 10)) : '0')
+                                            : (prev.timeout_seconds || '0');
+    }
     var modeEl = document.getElementById('f_schedule_mode');
     if (modeEl) {
         var mode = modeEl.value;
@@ -2485,6 +2550,208 @@ function collectScheduleFields(prev) {
         payload.enabled = mode === 'off' || (enabledEl && !enabledEl.checked) ? 'false' : 'true';
     }
     return payload;
+}
+
+function bindDetailSave(editor, task, read, previous) {
+    if (!editor || !task.id || selectedId === '__new__') return;
+    const state = previous?.id === task.id && _taskerCurrent(previous.context) ? previous :
+        {id:task.id, context:_taskerContext(), revision:task._revision, baseline:read()};
+    state.read = read;
+    state.editor = editor;
+    editor._detailSave = state;
+}
+
+function saveDetailChanges(editor) {
+    const state = editor?._detailSave;
+    if (!state) return saveExecutionChanges(editor);
+    if (!editor.isConnected || state.id !== selectedId || !_taskerCurrent(state.context)) return;
+    if (state.pending) { state.again = true; return state.pending; }
+    const status = message => {
+        const label = state.editor.querySelector('[data-save-state]');
+        if (label) label.textContent = message;
+    };
+    let fields;
+    try { fields = state.read(); }
+    catch (e) { status('Not saved'); Dialog.error(e.message); return Promise.resolve(false); }
+    const changes = executionChanges(fields,state.baseline);
+    if (!Object.keys(changes).length) {
+        formDirty = false;
+        return;
+    }
+    status('Saving…');
+    state.pending = persistDetailChanges(state,fields,changes).then(() => {
+        state.baseline = fields;
+        if (!state.editor.isConnected || !_taskerCurrent(state.context) || selectedId!==state.id) return true;
+        formDirty = Object.keys(executionChanges(state.read(),fields)).length > 0;
+        if (!formDirty) taskDraft = null;
+        status(formDirty ? '' : 'Saved');
+        setTimeout(()=>{ if (!state.pending) status(''); },1800);
+        return true;
+    }).catch(error => {
+        status('Not saved');
+        Dialog.error(error.message);
+        return false;
+    }).then(ok => {
+        state.pending = null;
+        const again = state.again;
+        state.again = false;
+        if (ok && again) return saveDetailChanges(state.editor) ?? true;
+        return ok;
+    });
+    return state.pending;
+}
+
+async function persistDetailChanges(state,fields,changes) {
+    if (state.editor.id !== 'settingsForm') {
+        const result = await persistPayload(fields,state.revision);
+        if (!result?.ok) throw Error(result?.error || 'Could not save payload');
+        if (result._revision) state.revision = result._revision;
+        return;
+    }
+    const targets = _selectedList().map(t=>({...t}));
+    if (!targets.length || targets[0].id !== state.id) throw Error('Task selection changed');
+    for (const target of targets) {
+        if (!_taskerCurrent(state.context)) throw Error('Node changed');
+        const patch = {...changes};
+        if (target.id !== state.id) delete patch.name;
+        if (!Object.keys(patch).length) continue;
+        if ('executor' in patch && (patch.executor === 'bas' || target.executor === 'bas')) {
+            Object.assign(patch,{payload_schema:'[]',payload_values:'{}',args:fields.args || ''});
+        }
+        if ('script_path' in patch && (patch.executor || target.executor)==='bas') patch.payload_values='{}';
+        const payload = _bulkPayload(target,patch);
+        if (target.id===state.id && state.revision) payload._revision=state.revision;
+        const result = await _postSave(payload);
+        if (!result.ok) throw Error((target.name || target.id)+': '+(result.error || 'Save failed'));
+        if (!_taskerCurrent(state.context)) throw Error('Node changed');
+        if (result._revision) payload._revision=result._revision;
+        const current = schedules.find(t=>t.id===target.id);
+        if (current) Object.assign(current,payload);
+        if (target.id===state.id) {
+            if (result._revision) state.revision=result._revision;
+            if ('script_path' in changes || 'executor' in changes) resetPayloadEditor();
+            if (current && selectedId===state.id) showDetailHeader(current);
+        }
+    }
+    Object.assign(_formBaseline,fields);
+}
+
+function installTaskAutosave() {
+    const area = '.execution-limits, #inlineSchedule, #settingsForm, #payloadEditor, #basPayload';
+    const body = document.getElementById('detailBody');
+    const currentEditor = () => body.querySelector('#inlineSchedule, #settingsForm, #payloadEditor, #basPayload');
+    body.addEventListener('focusout', event => {
+        const group = event.target.closest(area);
+        if (!group || group.contains(event.relatedTarget)) return;
+        const editor = currentEditor();
+        // A click on a non-focusable control may temporarily focus the document.
+        if (event.relatedTarget) saveDetailChanges(editor);
+        else setTimeout(() => {
+            if (editor?.isConnected && !group.contains(document.activeElement)) saveDetailChanges(editor);
+        }, 0);
+    });
+    window.addEventListener('blur', () => saveDetailChanges(currentEditor()));
+    document.addEventListener('click', async event => {
+        const editor = currentEditor();
+        if (!(editor?._autosave || editor?._detailSave) || event.target.closest(area) || event.target.closest('#dialogOverlay')) return;
+        const pending = saveDetailChanges(editor);
+        if (!pending || !event.target.closest('.dtab, #listScroll, .panel-header, #detailActions')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const target = event.target;
+        if (await pending && target.isConnected && editor.isConnected)
+            target.dispatchEvent(new MouseEvent('click', event));
+    }, true);
+}
+
+function executionChanges(fields, baseline) {
+    const changes = {};
+    for (const [key,value] of Object.entries(fields)) {
+        if (value !== baseline[key]) changes[key] = value;
+    }
+    if ('schedule_mode' in changes) {
+        changes.cron = fields.cron || '';
+        changes.schedule_json = fields.schedule_json || '';
+        changes.enabled = fields.enabled;
+    }
+    return changes;
+}
+
+function saveExecutionChanges(editor) {
+    const state = editor?._autosave;
+    if (!state || !editor.isConnected || state.id !== selectedId || !_taskerCurrent(state.context)) return;
+    if (state.pending) {
+        state.flushAgain = true;
+        return state.pending;
+    }
+    if (!formDirty) return;
+    const fields = collectScheduleFields(taskDraft || {});
+    const changes = executionChanges(fields,state.baseline);
+    if (!Object.keys(changes).length) {
+        if (!state.settingsDirty) formDirty = false;
+        return;
+    }
+    const grid = editor.closest('.execution-grid');
+    for (const input of grid.querySelectorAll('.execution-limits input, #inlineSchedule input')) {
+        if (!input.getClientRects().length) continue;
+        if (input.type === 'number' || input.id === 'f_cron') input.required = true;
+        if (!input.reportValidity()) return Promise.resolve(false);
+    }
+    const targets = _selectedList().map(t => ({...t}));
+    if (!targets.length) return;
+    if (state.revision) targets[0]._revision = state.revision;
+    state.pending = persistExecutionChanges(editor,state,targets,fields,changes).then(ok => {
+        state.pending = null;
+        const again = state.flushAgain;
+        state.flushAgain = false;
+        if (ok && again) return saveExecutionChanges(editor) ?? true;
+        return ok;
+    });
+    return state.pending;
+}
+
+async function persistExecutionChanges(editor,state,targets,fields,changes) {
+    const status = text => {
+        const el = editor.querySelector('#executionSaveState');
+        if (el) el.textContent = text;
+    };
+    status('Saving…');
+    try {
+        for (const target of targets) {
+            if (!_taskerCurrent(state.context)) throw Error('Node changed');
+            const payload = _bulkPayload(target,changes);
+            const result = await _postSave(payload);
+            if (!result.ok) throw Error((target.name || target.id) + ': ' + (result.error || 'Save failed'));
+            if (!_taskerCurrent(state.context)) return false;
+            if (result._revision) payload._revision = result._revision;
+            const current = schedules.find(t=>t.id===target.id);
+            if (current) Object.assign(current,payload);
+            if (target.id===state.id && result._revision) {
+                state.revision = result._revision;
+                if (taskDraft?.id===state.id) taskDraft._revision = result._revision;
+            }
+        }
+        if (!editor.isConnected || selectedId!==state.id) return true;
+        state.baseline = fields;
+        Object.assign(_formBaseline,fields);
+        const dirty = Object.keys(executionChanges(collectScheduleFields(taskDraft || {}),fields)).length > 0;
+        formDirty = state.settingsDirty || dirty;
+        if (!formDirty) {
+            taskDraft = null;
+            const saved = schedules.find(t=>t.id===state.id);
+            if (saved) {
+                editor._scheduleKey = executionEditorKey(saved);
+                renderExecution(saved);
+            }
+        }
+        status(dirty ? '' : 'Saved');
+        setTimeout(()=>{ if (!state.pending) status(''); },1800);
+        return true;
+    } catch (error) {
+        status('Not saved');
+        Dialog.error('Execution changes not saved. ' + error.message);
+        return false;
+    }
 }
 
 async function saveSchedule(existingId) {
@@ -3032,28 +3299,24 @@ function deleteSelected() {
     return deleteSchedules(_selectedList().map(function(s) { return s.id; }));
 }
 
-var OVERLAP_LABELS = { skip: 'Skip', parallel: 'Queue', kill_restart: 'Kill & restart' };
 
-/// Подсказка под блоком Threads: словами то же, что решает FireSchedule.
 function onThreadsChanged() {
-    var hint  = document.getElementById('f_threads_hint');
+    var threads = document.getElementById('threadsLabel');
+    var overlap = document.getElementById('overlapLabel');
     var tEl   = document.getElementById('f_max_threads');
     var oEl   = document.getElementById('f_on_overlap');
-    if (!hint || !tEl || !oEl) return;
+    if (!threads || !overlap || !tEl || !oEl) return;
 
     var n    = parseInt(tEl.value, 10) || 1;
     var full = { skip:         'extra scheduled runs are dropped',
                  parallel:     'extra runs queue up and start as threads free up',
                  kill_restart: 'running instances are stopped and started again' }[oEl.value] || '';
 
-    if (document.getElementById('f_executor')?.value === 'bas') {
-        hint.textContent = 'One BAS engine runs the series with up to ' + n + ' concurrent workers.';
-        return;
-    }
-    hint.textContent = n > 1
-        ? 'The scheduler tops up to ' + n + ' threads, starts are spread over 1-5 s. '
-          + 'When all of them are busy — ' + full + '.'
-        : 'A single thread. While it is busy — ' + full + '.';
+    overlap.title = 'When all threads are busy, ' + full + '.';
+    threads.title = tEl.closest?.('.execution-limits')?.dataset.executor === 'bas'
+        ? 'One BAS engine runs the series with up to ' + n + ' concurrent workers.'
+        : n > 1 ? 'Up to ' + n + ' instances can run at once. Starts are staggered by 1–5 seconds.'
+                : 'Only one instance can run at a time.';
 }
 
 function onOverlapChanged() { onThreadsChanged(); }
@@ -3195,6 +3458,7 @@ async function renderPayloadTab(s) {
     await openPayloadEditor(s.id);
     if (pmLoaded && document.getElementById('payloadEditor') === editor) {
         editor.querySelectorAll('button').forEach(function(button) { button.disabled = false; });
+        bindDetailSave(editor,s,readPayloadFields);
     }
 }
 
@@ -3249,28 +3513,45 @@ async function _loadPayloadPreview() {
     } catch(e) { if (sequence === pmSequence) el.textContent = e.message; }
 }
 
-async function savePayload() {
-    if (!pmLoaded||!pmScheduleId||!_taskerCurrent(pmContext)) return;
+function readPayloadFields() {
     _collectValues();
-    for (var i = 0; i < pmSchema.length; i++) {
+    return {schema:JSON.stringify(pmSchema), values:JSON.stringify(pmValues)};
+}
+
+async function savePayload() {
+    try { return await persistPayload(); }
+    catch (error) { Dialog.error(error.message); }
+}
+
+async function persistPayload(fields,revision) {
+    const bas = fields && activeTab==='payload' && document.getElementById('basPayload');
+    if (!bas && (!pmLoaded||!pmScheduleId||!_taskerCurrent(pmContext))) return;
+    if (!fields) fields = readPayloadFields();
+    for (var i = 0; !bas && i < pmSchema.length; i++) {
         var f = pmSchema[i];
-        if (f.type !== 'section' && f.type !== 'html' && f.type !== 'tab' && !(f.key || '').trim()) { Dialog.error('Field #'+(i+1)+' must have a key.'); return; }
+        if (f.type !== 'section' && f.type !== 'html' && f.type !== 'tab' && !(f.key || '').trim()) throw Error('Field #'+(i+1)+' must have a key.');
     }
-    var id = pmScheduleId;
-    var schema = JSON.stringify(pmSchema), values = JSON.stringify(pmValues);
+    var id = bas ? selectedId : pmScheduleId;
+    var schema = fields.schema, values = fields.values;
     var saved = schedules.find(function(s) { return s.id === id; });
-    if (taskDraft && taskDraft.id === id && saved && taskDraft.script_path !== saved.script_path) {
+    if (taskDraft && taskDraft.id === id && saved && (taskDraft.script_path || '') !== (saved.script_path || '')) {
         taskDraft.payload_schema = schema;
         taskDraft.payload_values = values;
         formDirty = true;
         return;
     }
-    try {
-        var res  = await taskerFetch('/tasker/payload', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id:id, schema:schema, values:values}) });
-        var data = await res.json();
-        if (!res.ok || !data.ok) { Dialog.error(data.error || 'Save failed'); return; }
-        payloadSaved(id, schema, values);
-    } catch(e) { Dialog.error(e.message); }
+    const context = _taskerContext();
+    var res = await taskerFetch('/tasker/payload', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id, schema, values, _revision:revision}) });
+    var data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || 'Save failed');
+    if (!_taskerCurrent(context)) return data;
+    payloadSaved(id, schema, values);
+    if (data._revision) {
+        const current = schedules.find(t=>t.id===id);
+        if (current) current._revision = data._revision;
+        if (taskDraft?.id===id) taskDraft._revision = data._revision;
+    }
+    return data;
 }
 
 function payloadSaved(id, schema, values) {
@@ -3324,7 +3605,15 @@ async function clearPayload() {
         var data = await res.json();
         if (!res.ok || !data.ok) { Dialog.error(data.error || 'Clear failed'); return; }
         payloadSaved(id, '', '');
-        if (pmScheduleId === id) { pmSchema = []; pmValues = {}; renderPayloadFields(); }
+        if (pmScheduleId === id) {
+            pmSchema = []; pmValues = {}; renderPayloadFields();
+            const state = document.getElementById('payloadEditor')?._detailSave;
+            if (state) {
+                state.baseline = readPayloadFields();
+                state.revision = data._revision || state.revision;
+                formDirty = false;
+            }
+        }
     } catch(e) { Dialog.error(e.message); }
 }
 
